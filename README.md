@@ -18,5 +18,7 @@ the first difference, and times both: `cargo run --release -- 1 10000` there com
 
 What is missing is listed in `tests/known.txt`.
 
-The test cases have their own licences, in `tests/LICENSES`, and so do the libraries in `compare/vendor/`.
-No licence has been chosen for the rest yet.
+## License
+
+[BSD 3-Clause](LICENSE). The test cases taken from other projects have their own licences, in
+`tests/LICENSES`, and so do the libraries in `compare/vendor/`.
