@@ -59,33 +59,8 @@ MISSING -- left and right margins (DECLRMM, DECSLRM), and what works inside them
     ghostty: forwardIndex scrolls at right margin
     ghostty: forwardIndex scrolls whole screen at right edge
 
-MISSING -- characters joined by a zero-width joiner, skin tones and variation selectors as one (mode 2027):
+ON PURPOSE -- while characters are not joined (mode 2027 off), a variation selector that means nothing is kept, as in Alacritty:
     ghostty: print invalid VS16 non-grapheme
-    ghostty: print multicodepoint grapheme, mode 2027
-    ghostty: keypad sequence VS16
-    ghostty: Fitzpatrick skin tone next valid base
-    ghostty: multicodepoint grapheme marks dirty on every codepoint
-    ghostty: VS15 to make narrow character
-    ghostty: print invalid VS15 following emoji is wide
-    ghostty: print invalid VS15 in emoji ZWJ sequence
-    ghostty: VS15 to make narrow character with pending wrap
-    ghostty: VS16 to make wide character on next line
-    ghostty: VS16 to make wide character on next line with hyperlink
-    ghostty: grapheme transfer when widening wraps to the next line
-    ghostty: VS16 to make wide character with pending wrap
-    ghostty: VS16 to make wide character with mode 2027
-    ghostty: VS16 repeated with mode 2027
-    ghostty: print invalid VS16 grapheme
-    ghostty: print invalid VS16 with second char
-    ghostty: print Devanagari grapheme should be wide
-    ghostty: print Devanagari grapheme should be wide on next line
-    ghostty: overwrite multicodepoint grapheme clears grapheme data
-    ghostty: overwrite multicodepoint grapheme tail clears grapheme data
-    ghostty: VS16 moving a character to the next line keeps it unmapped
-    ghostty: disabled wraparound with wide grapheme and half space
-    ghostty: insertLines multi-codepoint graphemes
-    ghostty: insertBlanks deleting graphemes
-    ghostty: insertBlanks shift graphemes
 
 MISSING -- text protected from erasing (DECSCA, DECSED, DECSEL, SPA):
     libvterm: 13state_edit: SED

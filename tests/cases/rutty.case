@@ -144,3 +144,39 @@ send "abcd漢\r\nzz\u001b[2;1H\u001b[M"
 screen ["abcd", "zz"]
 wraps false 0 false
 width false 0 4 "narrow"
+
+# a family is one character, and the text after it follows directly
+size 3 20 100
+send "\u001b[?2027h\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67x"
+screen ["\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67x"]
+width true 0 0 "wide"
+col 3
+
+# a skin tone does not join what has no skin
+size 3 20 100
+send "\u001b[?2027h\"\ud83c\udfffx"
+col 4
+width true 0 1 "wide"
+
+# two letters make one flag, and the next two another
+size 3 20 100
+send "\u001b[?2027h\ud83c\uddee\ud83c\uddf3\ud83c\uddef\ud83c\uddf5"
+col 4
+width true 0 0 "wide"
+width true 0 2 "wide"
+
+# making a character wide removes the wide one it runs into
+size 2 6 100
+send "\u001b[?2027h \u6f22\u001b[1G#\ufe0f"
+row 0
+col 2
+width true 0 0 "wide"
+width true 0 1 "spacer_tail"
+width true 0 2 "narrow"
+
+# joining is on or off, and says so
+size 2 10 100
+send "\u001b[?2027h\u001b[?2027$p"
+reply "\u001b[?2027;1$y"
+send "\u001b[?2027l\u001b[?2027$p"
+reply "\u001b[?2027;2$y"

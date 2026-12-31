@@ -29,7 +29,7 @@ struct Run {
 impl Run {
     fn new(lines: usize, cols: usize, history: usize) -> Run {
         let (replies, size) = (Replies::default(), Size { cols, lines });
-        Run { term: Term::new(Config { history }, size, replies.clone()), parser: Parser::new(), replies, sent: String::new(), size }
+        Run { term: Term::new(Config { history, graphemes: false }, size, replies.clone()), parser: Parser::new(), replies, sent: String::new(), size }
     }
     fn row(&self, line: i32) -> Vec<Cell> {
         let mut v = vec![];
@@ -297,4 +297,42 @@ fn dump(r: &Run, first: i32) -> String {
 
 fn escaped(c: char) -> Vec<char> {
     c.encode_utf16(&mut [0; 2]).iter().flat_map(|u| format!("\\u{u:04x}").chars().collect::<Vec<_>>()).collect()
+}
+
+/// Whatever is joined, moved, cut and wrapped: a wide character always has its second half.
+#[test]
+fn joined_characters_stay_whole() {
+    let bits = ["👨", "\u{200d}", "👩", "❤", "\u{fe0f}", "\u{fe0e}", "🏿", "🇮", "🇳", "#", "\u{20e3}", "क", "\u{94d}", "ष", "漢", "a", "e\u{301}", "한", "☔", " ",
+        "\r", "\n", "\x08", "\t", "\x1b[2D", "\x1b[3C", "\x1b[A", "\x1b[H", "\x1b[P", "\x1b[2@", "\x1b[K", "\x1b[1K", "\x1b[3X", "\x1b[L", "\x1b[M", "\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[3b", "\x1b[44m", "\x1b[m"];
+    for seed in 1..=3000u64 {
+        let mut n = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut next = |max: usize| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            (n >> 20) as usize % max
+        };
+        let size = Size { cols: 2 + next(12), lines: 1 + next(5) };
+        let mut term = Term::new(Config { history: 20, graphemes: true }, size, ());
+        let mut parser = Parser::new();
+        let mut resized = false;
+        for step in 0..120 {
+            if next(40) == 0 {
+                term.resize(Size { cols: 2 + next(12), lines: 1 + next(5) });
+                resized = true;
+            } else {
+                parser.advance(&mut term, bits[next(bits.len())].as_bytes());
+            }
+            for line in -(term.history() as i32)..term.lines() as i32 {
+                let mut cells = vec![];
+                term.read(line, &mut cells);
+                for (c, cell) in cells.iter().enumerate() {
+                    assert!(!cell.is_wide() || cells.get(c + 1).is_some_and(|n| n.is_spacer()), "seed {seed} step {step}: half a character at {line}, {c}");
+                    assert!(!cell.is_spacer() || c > 0 && cells[c - 1].is_wide(), "seed {seed} step {step}: a stray half at {line}, {c}");
+                    // A wider window can leave this one, which is an empty cell, in the middle, as in Alacritty.
+                    assert!(!cell.is_leading() || resized || c + 1 == cells.len(), "seed {seed} step {step}: a mark in the middle at {line}, {c}");
+                }
+            }
+        }
+    }
 }

@@ -3,7 +3,8 @@ use crate::cell::{Cell, Color, LEADING, SPACER, Style, Tables, WIDE, WIDTH, attr
 use crate::grid::Grid;
 use crate::select::Selection;
 use std::ops::{BitOr, BitOrAssign, Range};
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Modes(u32);
@@ -27,6 +28,8 @@ impl Modes {
     pub const ORIGIN: Modes = Modes(1 << 14);
     pub const INSERT: Modes = Modes(1 << 15);
     pub const URGENCY_HINTS: Modes = Modes(1 << 16);
+    /// What belongs together shares a cell: emoji sequences, flags, syllables.
+    pub const GRAPHEMES: Modes = Modes(1 << 17);
     // Kitty's keyboard protocol, in the order of its own bits.
     pub const DISAMBIGUATE_ESC_CODES: Modes = Modes(1 << KEYS);
     pub const REPORT_EVENT_TYPES: Modes = Modes(2 << KEYS);
@@ -108,11 +111,13 @@ pub struct Size {
 pub struct Config {
     /// Lines to keep that scrolled away.
     pub history: usize,
+    /// Whether `Modes::GRAPHEMES` is on until a program says otherwise.
+    pub graphemes: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { history: 10_000 }
+        Config { history: 10_000, graphemes: true }
     }
 }
 
@@ -183,6 +188,7 @@ pub struct Term<L> {
     pub selection: Option<Selection>,
     /// All of the screen changed.
     changed: bool,
+    graphemes: bool,
     /// The last character printed, for repeating.
     last: Option<char>,
 }
@@ -202,7 +208,8 @@ impl<L: Listener> Term<L> {
             tables: Tables::default(),
             pen: 0,
             blank: Cell(0),
-            modes: Modes::default(),
+            modes: first_modes(config.graphemes),
+            graphemes: config.graphemes,
             region: 0..size.lines,
             tabs: (0..size.cols).map(|c| c % 8 == 0).collect(),
             charset: 0,
@@ -405,6 +412,9 @@ impl<L: Listener> Term<L> {
 
     pub(crate) fn print(&mut self, c: char) {
         self.last = Some(c);
+        if self.modes.contains(Modes::GRAPHEMES) && c >= '\u{300}' && self.join(c) {
+            return;
+        }
         match c.width() {
             None => {}
             Some(0) => self.combine(c),
@@ -430,6 +440,81 @@ impl<L: Listener> Term<L> {
         self.sweep();
     }
 
+    /// Adds `c` to the character before the cursor if they are one. False if it starts a new one.
+    fn join(&mut self, c: char) -> bool {
+        let Cursor { line, col, wrap, .. } = self.side.cursor;
+        let Some(mut col) = (if wrap { Some(col) } else { col.checked_sub(1) }) else { return false };
+        if self.side.grid.cell(line, col).is_spacer() {
+            col = col.saturating_sub(1);
+        }
+        let old = self.side.grid.cell(line, col);
+        let first = [self.tables.char(old)];
+        let text = match self.tables.cluster(old) {
+            [] => &first[..],
+            t => t,
+        };
+        let last = text[text.len() - 1];
+        let mut wide = old.is_wide();
+        let pair = |c| UnicodeWidthStr::width(String::from_iter([last, c]).as_str());
+        match c {
+            // Asks for the colored picture, or for the plain letter, of characters that have both.
+            '\u{fe0f}' if pair(c) == 2 => wide = true,
+            '\u{fe0e}' if text.len() == 1 && pair(c) == 1 && pair('\u{fe0f}') == 2 => wide = false,
+            '\u{fe0e}' | '\u{fe0f}' => return true,
+            _ if c.width() == Some(0) => return false,
+            _ if !may_join(last, c, text.len()) => return false,
+            // A skin tone only belongs to what has skin; the Unicode rules join it to anything.
+            '\u{1f3fb}'..='\u{1f3ff}' if last != '\u{fe0f}' && pair(c) != 2 => return false,
+            _ => {
+                let all: String = text.iter().copied().chain([c]).collect();
+                if all.graphemes(true).nth(1).is_some() {
+                    return false;
+                }
+                wide |= text.iter().filter_map(|c| c.width()).sum::<usize>() + c.width().unwrap_or(0) > 1;
+            }
+        }
+        if wide && !old.is_wide() && col + 1 >= self.side.grid.cols && !self.modes.contains(Modes::LINE_WRAP) {
+            return true;
+        }
+        let new = Cell(self.tables.combine(old, c).0 & !WIDTH);
+        if wide == old.is_wide() {
+            self.side.grid.open(line, col + 1).1[col] = Cell(new.0 | if wide { WIDE } else { 0 });
+        } else {
+            (self.side.cursor.col, self.side.cursor.wrap) = (col, false);
+            if wide {
+                self.widen(new);
+            } else {
+                self.set(new);
+                self.side.cursor.col += 1;
+            }
+        }
+        self.sweep();
+        true
+    }
+
+    /// Gives the narrow character at the cursor two cells, on the next line if there is only one.
+    fn widen(&mut self, new: Cell) {
+        let style = new.style_bits();
+        let cols = self.side.grid.cols;
+        let Cursor { line, col, .. } = self.side.cursor;
+        if col + 1 >= cols {
+            self.set(Cell::new(' ', style | LEADING));
+            self.wrap();
+        } else if self.modes.contains(Modes::INSERT) && col + 2 < cols {
+            self.shift(line, col + 1, cols - 1).copy_within(col + 1..cols - 1, col + 2);
+        }
+        self.put_wide(new, style);
+    }
+
+    fn put_wide(&mut self, new: Cell, style: u64) {
+        self.set(Cell(new.0 | WIDE));
+        self.side.cursor.col += 1;
+        self.set(Cell::new(' ', style | SPACER));
+        let c = &mut self.side.cursor;
+        self.side.grid.row_mut(c.line).wide = true;
+        if c.col + 1 < self.side.grid.cols { c.col += 1 } else { c.wrap = true }
+    }
+
     fn put(&mut self, c: char, width: usize) {
         if self.side.cursor.wrap {
             self.wrap();
@@ -451,11 +536,7 @@ impl<L: Listener> Term<L> {
                 self.set(Cell::new(' ', self.pen | LEADING));
                 self.wrap();
             }
-            self.set(Cell::new(c, self.pen | WIDE));
-            self.side.cursor.col += 1;
-            self.set(Cell::new(' ', self.pen | SPACER));
-            let line = self.side.cursor.line;
-            self.side.grid.row_mut(line).wide = true;
+            return self.put_wide(Cell::new(c, self.pen), self.pen);
         }
         let c = &mut self.side.cursor;
         if c.col + 1 < cols { c.col += 1 } else { c.wrap = true }
@@ -1029,7 +1110,7 @@ impl<L: Listener> Term<L> {
         let history = self.side.grid.limit;
         self.side = Side::new(size, history);
         self.other = Side::new(size, 0);
-        self.modes = Modes::default();
+        self.modes = first_modes(self.graphemes);
         self.region = 0..size.lines;
         self.tabs = (0..size.cols).map(|c| c % 8 == 0).collect();
         (self.charset, self.shape, self.blinking) = (0, None, false);
@@ -1039,6 +1120,21 @@ impl<L: Listener> Term<L> {
         self.changed = true;
         self.send(Event::CursorStyle);
     }
+}
+
+fn first_modes(graphemes: bool) -> Modes {
+    let mut m = Modes::default();
+    m.set(Modes::GRAPHEMES, graphemes);
+    m
+}
+
+/// Quickly says no for the letters of most languages; the Unicode rules decide about the rest.
+fn may_join(last: char, c: char, len: usize) -> bool {
+    let (last, c) = (last as u32, c as u32);
+    !(last == 0x20
+        || len == 1 && last < 0x900 && c < 0x900
+        || len == 1 && matches!(c, 0x3041..=0x3096 | 0x30a1..=0x30fa | 0x3400..=0x4dbf | 0x4e00..=0x9fff)
+        || matches!(c, 0xac00..=0xd7a3) && !matches!(last, 0x1100..=0x11ff | 0xa960..=0xa97f))
 }
 
 /// Private modes that are nothing but a flag to look at later.
@@ -1058,6 +1154,7 @@ fn flag(mode: u16) -> Option<Modes> {
         1042 => Modes::URGENCY_HINTS,
         1049 => Modes::ALT_SCREEN,
         2004 => Modes::BRACKETED_PASTE,
+        2027 => Modes::GRAPHEMES,
         _ => return None,
     })
 }
