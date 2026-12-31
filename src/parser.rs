@@ -651,13 +651,16 @@ fn run_osc<L: Listener>(term: &mut Term<L>, osc: &[u8], end: &'static str) {
             term.set_cursor(Some(shape), None);
         }
         (b"52", Some(rest)) => {
-            // Reading the clipboard is not answered: any program could steal a password.
             let Some(i) = memchr::memchr(b';', rest) else { return };
             let primary = match rest[..i].first() {
                 None | Some(b'c') => false,
                 Some(b'p' | b's') => true,
                 _ => return,
             };
+            if &rest[i + 1..] == b"?" {
+                let which = rest[..i].first().map_or('c', |c| *c as char);
+                return term.send(Event::Paste { primary, prefix: format!("52;{which};"), end });
+            }
             let bytes = STANDARD.decode(&rest[i + 1..]).ok();
             if let Some(text) = bytes.and_then(|b| String::from_utf8(b).ok()) {
                 term.send(Event::Copy { primary, text });

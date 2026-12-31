@@ -83,6 +83,8 @@ pub enum Event {
     Title(Option<String>),
     /// Text for the clipboard, or for the selection that the middle button pastes.
     Copy { primary: bool, text: String },
+    /// It wants to read that: answer with `prefix`, the text in base64 and `end`, or not at all.
+    Paste { primary: bool, prefix: String, end: &'static str },
     /// An answer for the program.
     Reply(String),
     /// It wants to know a color: answer with `prefix`, the color and `end`.
