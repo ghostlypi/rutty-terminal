@@ -330,7 +330,7 @@ impl Parser {
                     }
                     (b'H', b"") => term.set_tab(true),
                     (b'M', b"") => term.reverse_index(),
-                    (b'Z', b"") => term.reply(WHAT_WE_ARE.into()),
+                    (b'Z', b"") => term.reply(what_we_are(term.sixel).into()),
                     (b'c', b"") => term.reset(),
                     (b'7', b"") => term.save_cursor(),
                     (b'8', b"") => term.restore_cursor(),
@@ -438,8 +438,15 @@ impl Parser {
             (b'X', b"") => term.erase_chars(n),
             (b'S', b"") => term.scroll_region(true, n),
             (b'T', b"") => term.scroll_region(false, n),
+            // XTSMGRAPHICS: the number of colors, or the size, of Sixel images. Neither can be set.
+            (b'S', b"?") if term.sixel => match (self.params[0], self.param(1, 0)) {
+                (1, 1 | 2 | 4) => term.reply("\x1b[?1;0;1024S".into()),
+                (2, 1 | 2 | 4) => term.send(Event::ImageSize),
+                (what @ 1..=2, _) => term.reply(format!("\x1b[?{what};2S")),
+                (what, _) => term.reply(format!("\x1b[?{what};1S")),
+            },
             (b'b', b"") => term.repeat(n),
-            (b'c', b"") if how == 0 => term.reply(WHAT_WE_ARE.into()),
+            (b'c', b"") if how == 0 => term.reply(what_we_are(term.sixel).into()),
             // Programs look for versions above some of xterm's, such as Vim's 277 for the mouse.
             (b'c', b">") if how == 0 => term.reply("\x1b[>0;2600;1c".into()),
             (b'g', b"") if how == 0 => term.set_tab(false),
@@ -575,8 +582,10 @@ impl Parser {
     }
 }
 
-/// A VT102.
-const WHAT_WE_ARE: &str = "\x1b[?6c";
+/// A VT102, or a VT220 with Sixel (4), colors (22) and a clipboard (52).
+fn what_we_are(sixel: bool) -> &'static str {
+    if sixel { "\x1b[?62;4;22;52c" } else { "\x1b[?6c" }
+}
 
 /// The color after a 38, 48 or 58, and how many parameters it took.
 fn color(kind: u16, p: &[u16]) -> (Option<Color>, usize) {

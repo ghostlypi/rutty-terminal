@@ -180,3 +180,10 @@ send "\u001b[?2027h\u001b[?2027$p"
 reply "\u001b[?2027;1$y"
 send "\u001b[?2027l\u001b[?2027$p"
 reply "\u001b[?2027;2$y"
+
+# without Sixel, questions about it get no answer and do not scroll
+size 2 10 100
+send "a\u001b[?2;1;0S\u001b[?1;1;0S\u001b[c"
+reply "\u001b[?6c"
+row 0
+col 1

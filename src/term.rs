@@ -91,6 +91,8 @@ pub enum Event {
     Color { index: usize, prefix: String, end: &'static str },
     /// It wants to know the size in pixels.
     PixelSize,
+    /// The same as the largest Sixel image that makes sense.
+    ImageSize,
     CursorStyle,
     Bell,
     ChildExit(std::process::ExitStatus),
@@ -115,11 +117,13 @@ pub struct Config {
     pub history: usize,
     /// Whether `Modes::GRAPHEMES` is on until a program says otherwise.
     pub graphemes: bool,
+    /// Whoever reads for us shows Sixel images, so say that they work.
+    pub sixel: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { history: 10_000, graphemes: true }
+        Config { history: 10_000, graphemes: true, sixel: false }
     }
 }
 
@@ -191,6 +195,7 @@ pub struct Term<L> {
     /// All of the screen changed.
     changed: bool,
     graphemes: bool,
+    pub(crate) sixel: bool,
     /// The last character printed, for repeating.
     last: Option<char>,
 }
@@ -212,6 +217,7 @@ impl<L: Listener> Term<L> {
             blank: Cell(0),
             modes: first_modes(config.graphemes),
             graphemes: config.graphemes,
+            sixel: config.sixel,
             region: 0..size.lines,
             tabs: (0..size.cols).map(|c| c % 8 == 0).collect(),
             charset: 0,
@@ -903,6 +909,13 @@ impl<L: Listener> Term<L> {
         self.side.grid.mark(&mut used);
         self.other.grid.mark(&mut used);
         self.tables.sweep(used);
+    }
+
+    /// The links in the text, history and other screen included. Looks at all of it, so not for
+    /// every frame.
+    pub fn links(&mut self) -> impl Iterator<Item = &str> {
+        self.sweep_now();
+        self.tables.links()
     }
 
     pub(crate) fn set_charset(&mut self, slot: usize, drawing: bool) {

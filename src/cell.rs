@@ -311,6 +311,9 @@ impl Tables {
     pub fn used(&self) -> Used {
         Used { styles: vec![false; self.styles.values.len()], clusters: vec![false; self.clusters.values.len()] }
     }
+    pub fn links(&self) -> impl Iterator<Item = &str> {
+        self.styles.values.iter().flatten().filter_map(|s| s.link.as_deref())
+    }
     pub fn sweep(&mut self, used: Used) {
         self.styles.sweep(&used.styles);
         self.clusters.sweep(&used.clusters);

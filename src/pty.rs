@@ -10,18 +10,22 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// Most that is read before the terminal has to take it.
 const BUFFER: usize = 1 << 20;
 /// Bytes after which the window gets a turn at the terminal.
 const TURN: usize = 64 << 10;
+/// And the time, for a `Tap` that works hard and hands on little, as with images.
+const TURN_TIME: Duration = Duration::from_millis(5);
 
 /// A mutex that lets the window in between two turns of the reader, however busy that is.
 pub struct FairMutex<T> {
     data: Mutex<T>,
-    next: Mutex<()>,
+    /// How many wait for it, not counting the reader.
+    wanted: Mutex<usize>,
+    served: Condvar,
 }
 
 fn open<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -30,11 +34,20 @@ fn open<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<T> FairMutex<T> {
     pub fn new(t: T) -> FairMutex<T> {
-        FairMutex { data: Mutex::new(t), next: Mutex::new(()) }
+        FairMutex { data: Mutex::new(t), wanted: Mutex::new(0), served: Condvar::new() }
     }
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        let _next = open(&self.next);
-        open(&self.data)
+        *open(&self.wanted) += 1;
+        let data = open(&self.data);
+        *open(&self.wanted) -= 1;
+        self.served.notify_all();
+        data
+    }
+    /// For the reader, between two turns: returns once all who wait have had it. To only let go
+    /// for a moment is not enough, since it takes them longer than that to wake up.
+    fn make_way(&self) {
+        let wanted = open(&self.wanted);
+        drop(self.served.wait_while(wanted, |n| *n > 0));
     }
 }
 
@@ -252,13 +265,13 @@ impl<T: Tap, L: Listener> Reader<T, L> {
 
     /// Returns how many bytes the terminal took.
     fn read(&mut self) -> io::Result<usize> {
-        // Whoever asks for the terminal from here on is next, after this turn.
-        let _turn = open(&self.term.next);
+        self.term.make_way();
         let mut term = None;
         let (mut had, mut done) = (0, 0);
         let mut waited = false;
         let mut result = Ok(());
-        while done < TURN {
+        let start = Instant::now();
+        while done < TURN && (done == 0 || start.elapsed() < TURN_TIME) {
             match self.tap.read(&mut self.buf[had..]) {
                 Ok(0) if had == 0 => break,
                 Ok(n) => had += n,
@@ -313,5 +326,37 @@ impl<T: Tap, L: Listener> Reader<T, L> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn the_window_gets_its_turn() {
+        let m = Arc::new(FairMutex::new(()));
+        let shared = Arc::new((AtomicBool::new(false), AtomicUsize::new(0)));
+        let (theirs, state) = (m.clone(), shared.clone());
+        let reader = std::thread::spawn(move || {
+            while !state.0.load(SeqCst) {
+                theirs.make_way();
+                let _data = open(&theirs.data);
+                state.1.fetch_add(1, SeqCst);
+                std::thread::sleep(Duration::from_millis(3)); // a busy turn, and no pause after it
+            }
+        });
+        let mut most = 0;
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(1));
+            let before = shared.1.load(SeqCst);
+            let _data = m.lock();
+            most = most.max(shared.1.load(SeqCst) - before);
+        }
+        shared.0.store(true, SeqCst);
+        reader.join().unwrap();
+        // Only what had begun when we asked, or was just about to.
+        assert!(most <= 1, "waited for {most} turns");
     }
 }

@@ -29,7 +29,7 @@ struct Run {
 impl Run {
     fn new(lines: usize, cols: usize, history: usize) -> Run {
         let (replies, size) = (Replies::default(), Size { cols, lines });
-        Run { term: Term::new(Config { history, graphemes: false }, size, replies.clone()), parser: Parser::new(), replies, sent: String::new(), size }
+        Run { term: Term::new(Config { history, graphemes: false, sixel: false }, size, replies.clone()), parser: Parser::new(), replies, sent: String::new(), size }
     }
     fn row(&self, line: i32) -> Vec<Cell> {
         let mut v = vec![];
@@ -313,7 +313,7 @@ fn joined_characters_stay_whole() {
             (n >> 20) as usize % max
         };
         let size = Size { cols: 2 + next(12), lines: 1 + next(5) };
-        let mut term = Term::new(Config { history: 20, graphemes: true }, size, ());
+        let mut term = Term::new(Config { history: 20, graphemes: true, sixel: false }, size, ());
         let mut parser = Parser::new();
         let mut resized = false;
         for step in 0..120 {
