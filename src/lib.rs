@@ -1,0 +1,15 @@
+//! rutty's terminal emulator. `Term` is the state of a terminal, `Parser` feeds it a program's
+//! output, `Pty` runs that program, and the window reads lines back out of `Term`.
+mod cell;
+mod grid;
+mod history;
+mod parser;
+mod pty;
+mod select;
+mod term;
+
+pub use cell::{Cell, Color, Style, attr};
+pub use parser::Parser;
+pub use pty::{Child, Command, FairMutex, Input, Sender, Tap, run, spawn};
+pub use select::{Kind, Point, Selection, Span};
+pub use term::{Config, Cursor, Event, Listener, Modes, Scroll, Shape, Size, Term};

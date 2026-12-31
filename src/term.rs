@@ -1,0 +1,1078 @@
+//! The state of a terminal, and what each control sequence does to it.
+use crate::cell::{Cell, Color, LEADING, SPACER, Style, Tables, WIDE, WIDTH, attr};
+use crate::grid::Grid;
+use crate::select::Selection;
+use std::ops::{BitOr, BitOrAssign, Range};
+use unicode_width::UnicodeWidthChar;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Modes(u32);
+
+#[rustfmt::skip]
+impl Modes {
+    pub const SHOW_CURSOR: Modes = Modes(1);
+    pub const APP_CURSOR: Modes = Modes(1 << 1);
+    pub const APP_KEYPAD: Modes = Modes(1 << 2);
+    pub const MOUSE_CLICK: Modes = Modes(1 << 3);
+    pub const MOUSE_DRAG: Modes = Modes(1 << 4);
+    pub const MOUSE_MOTION: Modes = Modes(1 << 5);
+    pub const SGR_MOUSE: Modes = Modes(1 << 6);
+    pub const UTF8_MOUSE: Modes = Modes(1 << 7);
+    pub const BRACKETED_PASTE: Modes = Modes(1 << 8);
+    pub const FOCUS_IN_OUT: Modes = Modes(1 << 9);
+    pub const ALT_SCREEN: Modes = Modes(1 << 10);
+    pub const ALTERNATE_SCROLL: Modes = Modes(1 << 11);
+    pub const LINE_WRAP: Modes = Modes(1 << 12);
+    pub const NEW_LINE: Modes = Modes(1 << 13);
+    pub const ORIGIN: Modes = Modes(1 << 14);
+    pub const INSERT: Modes = Modes(1 << 15);
+    pub const URGENCY_HINTS: Modes = Modes(1 << 16);
+    // Kitty's keyboard protocol, in the order of its own bits.
+    pub const DISAMBIGUATE_ESC_CODES: Modes = Modes(1 << KEYS);
+    pub const REPORT_EVENT_TYPES: Modes = Modes(2 << KEYS);
+    pub const REPORT_ALTERNATE_KEYS: Modes = Modes(4 << KEYS);
+    pub const REPORT_ALL_KEYS_AS_ESC: Modes = Modes(8 << KEYS);
+    pub const REPORT_ASSOCIATED_TEXT: Modes = Modes(16 << KEYS);
+    pub const KITTY_KEYBOARD: Modes = Modes(31 << KEYS);
+    pub const MOUSE: Modes = Modes(7 << 3);
+
+    pub const fn empty() -> Modes {
+        Modes(0)
+    }
+    #[inline]
+    pub const fn contains(self, m: Modes) -> bool {
+        self.0 & m.0 == m.0
+    }
+    #[inline]
+    pub const fn intersects(self, m: Modes) -> bool {
+        self.0 & m.0 != 0
+    }
+    fn set(&mut self, m: Modes, on: bool) {
+        self.0 = if on { self.0 | m.0 } else { self.0 & !m.0 };
+    }
+}
+
+const KEYS: u32 = 20;
+
+impl BitOr for Modes {
+    type Output = Modes;
+    fn bitor(self, m: Modes) -> Modes {
+        Modes(self.0 | m.0)
+    }
+}
+impl BitOrAssign for Modes {
+    fn bitor_assign(&mut self, m: Modes) {
+        self.0 |= m.0;
+    }
+}
+impl Default for Modes {
+    fn default() -> Modes {
+        Modes::SHOW_CURSOR | Modes::LINE_WRAP | Modes::ALTERNATE_SCROLL | Modes::URGENCY_HINTS
+    }
+}
+
+/// What a program asks of the window.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// There is something new to draw.
+    Wakeup,
+    /// None to go back to the window's own.
+    Title(Option<String>),
+    /// Text for the clipboard, or for the selection that the middle button pastes.
+    Copy { primary: bool, text: String },
+    /// An answer for the program.
+    Reply(String),
+    /// It wants to know a color: answer with `prefix`, the color and `end`.
+    Color { index: usize, prefix: String, end: &'static str },
+    /// It wants to know the size in pixels.
+    PixelSize,
+    CursorStyle,
+    Bell,
+    ChildExit(std::process::ExitStatus),
+    /// The program ended and all it wrote has been read.
+    Exit,
+}
+
+pub trait Listener {
+    fn event(&self, _: Event) {}
+}
+impl Listener for () {}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Size {
+    pub cols: usize,
+    pub lines: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// Lines to keep that scrolled away.
+    pub history: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { history: 10_000 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Shape {
+    #[default]
+    Block,
+    Underline,
+    Beam,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Scroll {
+    /// Lines towards the past.
+    Lines(i32),
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Cursor {
+    pub line: usize,
+    pub col: usize,
+    /// The last column was written: the next character goes on the next line.
+    pub wrap: bool,
+    style: Style,
+    /// Which of G0 to G3 are line drawing characters.
+    drawing: [bool; 4],
+}
+
+/// The normal or the alternate screen.
+struct Side {
+    grid: Grid,
+    cursor: Cursor,
+    saved: Cursor,
+    keys: Vec<u8>,
+}
+
+impl Side {
+    fn new(size: Size, history: usize) -> Side {
+        Side { grid: Grid::new(size.lines, size.cols, history), cursor: Cursor::default(), saved: Cursor::default(), keys: vec![] }
+    }
+}
+
+pub const COLORS: usize = 269;
+const CURSOR_COLOR: usize = 258;
+const STACK: usize = 4096;
+
+pub struct Term<L> {
+    listener: L,
+    side: Side,
+    other: Side,
+    pub(crate) tables: Tables,
+    /// Style bits for what is written next, and what erasing leaves behind.
+    pen: u64,
+    blank: Cell,
+    modes: Modes,
+    region: Range<usize>,
+    pub(crate) tabs: Vec<bool>,
+    charset: usize,
+    colors: Box<[Option<u32>; COLORS]>,
+    shape: Option<Shape>,
+    blinking: bool,
+    title: Option<String>,
+    titles: Vec<Option<String>>,
+    pub selection: Option<Selection>,
+    /// All of the screen changed.
+    changed: bool,
+    /// The last character printed, for repeating.
+    last: Option<char>,
+}
+
+#[inline]
+fn columns(size: usize) -> usize {
+    size.max(2)
+}
+
+impl<L: Listener> Term<L> {
+    pub fn new(config: Config, size: Size, listener: L) -> Term<L> {
+        let size = Size { cols: columns(size.cols), lines: size.lines.max(1) };
+        Term {
+            listener,
+            side: Side::new(size, config.history),
+            other: Side::new(size, 0),
+            tables: Tables::default(),
+            pen: 0,
+            blank: Cell(0),
+            modes: Modes::default(),
+            region: 0..size.lines,
+            tabs: (0..size.cols).map(|c| c % 8 == 0).collect(),
+            charset: 0,
+            colors: Box::new([None; COLORS]),
+            shape: None,
+            blinking: false,
+            title: None,
+            titles: vec![],
+            selection: None,
+            changed: true,
+            last: None,
+        }
+    }
+
+    // What the window reads.
+
+    pub fn cols(&self) -> usize {
+        self.side.grid.cols
+    }
+    pub fn lines(&self) -> usize {
+        self.side.grid.lines
+    }
+    pub fn history(&self) -> usize {
+        self.side.grid.history.len()
+    }
+    /// Lines scrolled back.
+    pub fn offset(&self) -> usize {
+        self.side.grid.offset
+    }
+    pub fn cursor(&self) -> &Cursor {
+        &self.side.cursor
+    }
+    pub fn modes(&self) -> Modes {
+        self.modes
+    }
+    /// Shape of the cursor and whether it blinks.
+    pub fn cursor_style(&self) -> (Shape, bool) {
+        (self.shape.unwrap_or_default(), self.blinking)
+    }
+    /// Color `i` as 0xRRGGBB, if the program changed it: 0 to 255, then foreground, background
+    /// and cursor.
+    pub fn color(&self, i: usize) -> Option<u32> {
+        self.colors[i]
+    }
+
+    /// Fill `out` with a line, one cell per column. Line 0 is the top of the screen when not
+    /// scrolled back, and history counts down from -1. Says if the text goes on in the next line.
+    pub fn read(&self, line: i32, out: &mut Vec<Cell>) -> bool {
+        self.side.grid.read(line, out)
+    }
+    /// Whether a line's text goes on in the next.
+    pub fn wrapped(&self, line: i32) -> bool {
+        self.side.grid.wrapped(line)
+    }
+    #[inline]
+    pub fn char(&self, c: Cell) -> char {
+        self.tables.char(c)
+    }
+    /// A character with its accents, if it has any.
+    pub fn cluster(&self, c: Cell) -> &[char] {
+        self.tables.cluster(c)
+    }
+    /// Foreground, background and attributes.
+    #[inline]
+    pub fn look(&self, c: Cell) -> (Color, Color, u16) {
+        self.tables.look(c)
+    }
+    pub fn link(&self, c: Cell) -> Option<&str> {
+        self.tables.rare(c)?.link.as_deref()
+    }
+    pub fn underline_color(&self, c: Cell) -> Option<Color> {
+        self.tables.rare(c)?.underline
+    }
+
+    /// Tells `row` about rows on display that changed since the last call. True if all did.
+    pub fn changes(&mut self, mut row: impl FnMut(usize)) -> bool {
+        let grid = &mut self.side.grid;
+        for line in 0..grid.lines {
+            if std::mem::take(&mut grid.row_mut(line).dirty) && line + grid.offset < grid.lines {
+                row(line + grid.offset);
+            }
+        }
+        std::mem::take(&mut self.changed)
+    }
+
+    // What the window does.
+
+    pub fn scroll(&mut self, by: Scroll) {
+        let g = &mut self.side.grid;
+        let (old, max) = (g.offset, g.history.len());
+        g.offset = match by {
+            Scroll::Lines(n) => (old as i64 + n as i64).clamp(0, max as i64) as usize,
+            Scroll::PageUp => (old + g.lines).min(max),
+            Scroll::PageDown => old.saturating_sub(g.lines),
+            Scroll::Top => max,
+            Scroll::Bottom => 0,
+        };
+        self.changed |= g.offset != old;
+    }
+
+    pub fn resize(&mut self, size: Size) {
+        let (cols, lines) = (columns(size.cols), size.lines.max(1));
+        let (old_cols, old_lines) = (self.cols(), self.lines());
+        if (cols, lines) == (old_cols, old_lines) {
+            return;
+        }
+        let alt = self.modes.contains(Modes::ALT_SCREEN);
+        for (side, wrap) in [(&mut self.side, !alt), (&mut self.other, alt)] {
+            let c = &mut side.cursor;
+            let was = c.line as i32;
+            if wrap && cols != old_cols {
+                let mut at = (c.line, c.col);
+                let mut saved = (side.saved.line, side.saved.col);
+                side.grid.resize_wrap(&self.tables, lines, cols, &mut at, &mut saved);
+                (c.line, c.col) = at;
+                (side.saved.line, side.saved.col) = saved;
+                if side.saved.wrap && side.saved.col + 1 < cols {
+                    (side.saved.wrap, side.saved.col) = (false, side.saved.col + 1);
+                }
+                if c.wrap && c.col + 1 < cols {
+                    (c.wrap, c.col) = (false, c.col + 1);
+                }
+            } else {
+                side.grid.resize_plain(&self.tables, lines, cols, &mut c.line, &mut side.saved.line);
+                c.wrap &= cols == old_cols;
+            }
+            c.col = c.col.min(cols - 1);
+            side.saved.col = side.saved.col.min(cols - 1);
+            side.saved.wrap &= cols == old_cols;
+            if wrap == !alt && cols == old_cols {
+                let by = c.line as i32 - was;
+                let last = lines as i32 - 1;
+                self.selection = self.selection.take().and_then(|s| s.moved(by, last));
+            }
+        }
+        if cols != old_cols {
+            self.selection = None;
+            let old = self.tabs.len();
+            self.tabs.resize(cols, false);
+            (old..cols).for_each(|c| self.tabs[c] = c % 8 == 0);
+        }
+        self.region = 0..lines;
+        self.changed = true;
+    }
+
+    // Everything below is called by the parser.
+
+    pub(crate) fn send(&self, e: Event) {
+        self.listener.event(e);
+    }
+    pub(crate) fn reply(&self, s: String) {
+        self.send(Event::Reply(s));
+    }
+
+    fn drawing(&self) -> bool {
+        self.side.cursor.drawing[self.charset]
+    }
+
+    /// Printable ASCII.
+    #[inline]
+    pub(crate) fn ascii(&mut self, mut text: &[u8]) {
+        if let Some(b) = text.last() {
+            self.last = Some(*b as char);
+        }
+        let plain = self.modes.0 & (Modes::LINE_WRAP.0 | Modes::INSERT.0) == Modes::LINE_WRAP.0 && !self.drawing();
+        if !plain {
+            return text.iter().for_each(|b| self.put(*b as char, 1));
+        }
+        let cols = self.side.grid.cols;
+        while !text.is_empty() {
+            if self.side.cursor.wrap {
+                self.wrap();
+            }
+            let Cursor { line, col, .. } = self.side.cursor;
+            let n = text.len().min(cols - col);
+            let (now, rest) = text.split_at(n);
+            text = rest;
+            if self.side.grid.row(line).wide && self.crosses_wide(line, col..col + n) {
+                now.iter().for_each(|b| self.put(*b as char, 1));
+                continue;
+            }
+            let (_, cells) = self.side.grid.write(line, col, n);
+            let pen = self.pen;
+            for (cell, b) in cells.iter_mut().zip(now) {
+                *cell = Cell(pen | (*b ^ 0x20) as u64);
+            }
+            let c = &mut self.side.cursor;
+            if col + n < cols {
+                c.col = col + n;
+            } else {
+                (c.col, c.wrap) = (cols - 1, true);
+            }
+        }
+    }
+
+    fn crosses_wide(&self, line: usize, cols: Range<usize>) -> bool {
+        let used = self.side.grid.used(line);
+        used[cols.start.min(used.len())..cols.end.min(used.len())].iter().any(|c| c.0 & WIDTH != 0)
+    }
+
+    pub(crate) fn print(&mut self, c: char) {
+        self.last = Some(c);
+        match c.width() {
+            None => {}
+            Some(0) => self.combine(c),
+            Some(w) => self.put(c, w),
+        }
+    }
+
+    pub(crate) fn repeat(&mut self, n: usize) {
+        if let Some(c) = self.last {
+            (0..n).for_each(|_| self.print(c));
+        }
+    }
+
+    #[cold]
+    fn combine(&mut self, mark: char) {
+        let c = &self.side.cursor;
+        let (line, mut col) = (c.line, if c.wrap { c.col } else { c.col.saturating_sub(1) });
+        if self.side.grid.cell(line, col).is_spacer() {
+            col = col.saturating_sub(1);
+        }
+        let cell = &mut self.side.grid.open(line, col + 1).1[col];
+        *cell = self.tables.combine(*cell, mark);
+        self.sweep();
+    }
+
+    fn put(&mut self, c: char, width: usize) {
+        if self.side.cursor.wrap {
+            self.wrap();
+        }
+        let cols = self.side.grid.cols;
+        let (line, col) = (self.side.cursor.line, self.side.cursor.col);
+        if self.modes.contains(Modes::INSERT) && col + width < cols {
+            self.shift(line, col, cols - width).copy_within(col..cols - width, col + width);
+        }
+        if width == 1 {
+            let c = if self.drawing() { line_drawing(c) } else { c };
+            self.set(Cell::new(c, self.pen));
+        } else {
+            if col + 1 >= cols {
+                if !self.modes.contains(Modes::LINE_WRAP) {
+                    self.side.cursor.wrap = true;
+                    return;
+                }
+                self.set(Cell::new(' ', self.pen | LEADING));
+                self.wrap();
+            }
+            self.set(Cell::new(c, self.pen | WIDE));
+            self.side.cursor.col += 1;
+            self.set(Cell::new(' ', self.pen | SPACER));
+            let line = self.side.cursor.line;
+            self.side.grid.row_mut(line).wide = true;
+        }
+        let c = &mut self.side.cursor;
+        if c.col + 1 < cols { c.col += 1 } else { c.wrap = true }
+    }
+
+    /// Write a cell at the cursor. Half a wide character does not survive the other half.
+    #[inline]
+    fn set(&mut self, new: Cell) {
+        let Cursor { line, col, .. } = self.side.cursor;
+        let g = &mut self.side.grid;
+        if g.row(line).wide {
+            let old = g.cell(line, col);
+            if old.is_wide() || old.is_spacer() {
+                let (last, (_, cells)) = (g.cols - 1, g.open(line, g.cols.min(col + 2)));
+                if old.is_wide() && col < last {
+                    if cells[col + 1].is_spacer() {
+                        cells[col + 1].0 &= !WIDTH;
+                    }
+                } else if col > 0 {
+                    cells[col - 1] = cells[col - 1].emptied();
+                }
+                if col <= 1 && line > 0 && g.cell(line - 1, last).is_leading() {
+                    g.open(line - 1, last + 1).1[last].0 &= !WIDTH;
+                }
+            }
+        }
+        g.write(line, col, 1).1[0] = new;
+    }
+
+    fn wrap(&mut self) {
+        if !self.modes.contains(Modes::LINE_WRAP) {
+            return;
+        }
+        let line = self.side.cursor.line;
+        self.side.grid.row_mut(line).wrapped = true;
+        self.linefeed();
+        (self.side.cursor.col, self.side.cursor.wrap) = (0, false);
+    }
+
+    #[inline]
+    pub(crate) fn linefeed(&mut self) {
+        let c = &mut self.side.cursor;
+        if c.line + 1 == self.region.end {
+            self.scroll_up(self.region.start, 1);
+        } else if c.line + 1 < self.side.grid.lines {
+            c.line += 1;
+        }
+    }
+
+    /// LF, which some programs want to go to the start of the line as well.
+    #[inline]
+    pub(crate) fn newline(&mut self) {
+        self.linefeed();
+        if self.modes.contains(Modes::NEW_LINE) {
+            self.carriage_return();
+        }
+    }
+
+    pub(crate) fn reverse_index(&mut self) {
+        if self.side.cursor.line == self.region.start {
+            self.scroll_down(self.region.start, 1);
+        } else {
+            self.side.cursor.line = self.side.cursor.line.saturating_sub(1);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn carriage_return(&mut self) {
+        (self.side.cursor.col, self.side.cursor.wrap) = (0, false);
+    }
+
+    pub(crate) fn backspace(&mut self) {
+        let c = &mut self.side.cursor;
+        if c.col > 0 {
+            (c.col, c.wrap) = (c.col - 1, false);
+        }
+    }
+
+    pub(crate) fn tab(&mut self) {
+        if self.side.cursor.wrap {
+            return self.wrap();
+        }
+        let Cursor { line, col, .. } = self.side.cursor;
+        // Remembered in the text, so that copying gives back a tab.
+        let cell = self.side.grid.cell(line, col);
+        if self.tables.char(cell) == ' ' && self.tables.cluster(cell).is_empty() {
+            let cell = &mut self.side.grid.open(line, col + 1).1[col];
+            *cell = Cell::new('\t', cell.0 & !((1 << 22) - 1));
+        }
+        self.forward_tabs(1);
+    }
+
+    pub(crate) fn forward_tabs(&mut self, n: usize) {
+        let last = self.cols() - 1;
+        for _ in 0..n.min(last) {
+            let col = self.side.cursor.col;
+            self.side.cursor.col = (col + 1..last).find(|c| self.tabs[*c]).unwrap_or(last);
+        }
+    }
+
+    pub(crate) fn backward_tabs(&mut self, n: usize) {
+        self.side.cursor.wrap = false;
+        for _ in 0..n.min(self.cols()) {
+            let col = self.side.cursor.col;
+            self.side.cursor.col = (0..col).rev().find(|c| self.tabs[*c]).unwrap_or(col);
+        }
+    }
+
+    pub(crate) fn set_tab(&mut self, on: bool) {
+        self.tabs[self.side.cursor.col] = on;
+    }
+    pub(crate) fn reset_tabs(&mut self) {
+        self.tabs.iter_mut().enumerate().for_each(|(c, t)| *t = c % 8 == 0);
+    }
+    pub(crate) fn clear_tabs(&mut self) {
+        self.tabs.fill(false);
+    }
+
+    pub(crate) fn goto(&mut self, line: i64, col: usize) {
+        let (first, last) = if self.modes.contains(Modes::ORIGIN) {
+            (self.region.start, self.region.end - 1)
+        } else {
+            (0, self.lines() - 1)
+        };
+        let c = &mut self.side.cursor;
+        c.line = (line + first as i64).clamp(0, last as i64) as usize;
+        c.col = col.min(self.side.grid.cols - 1);
+        c.wrap = false;
+    }
+
+    /// Up or down in the same column. `stop` at the edge of the scroll region, from inside it.
+    pub(crate) fn move_lines(&mut self, by: i64, stop: bool) {
+        let (last, region) = (self.lines() - 1, self.region.clone());
+        let c = &mut self.side.cursor;
+        let top = if stop && c.line >= region.start { region.start } else { 0 };
+        let bottom = if stop && c.line < region.end { region.end - 1 } else { last };
+        c.line = (c.line as i64 + by).clamp(top as i64, bottom as i64) as usize;
+        c.wrap = false;
+    }
+
+    pub(crate) fn move_cols(&mut self, by: i64) {
+        let last = self.cols() as i64 - 1;
+        let c = &mut self.side.cursor;
+        (c.col, c.wrap) = ((c.col as i64 + by).clamp(0, last) as usize, false);
+    }
+
+    pub(crate) fn save_cursor(&mut self) {
+        self.side.saved = self.side.cursor.clone();
+    }
+    pub(crate) fn restore_cursor(&mut self) {
+        self.side.cursor = self.side.saved.clone();
+        self.restyle();
+    }
+
+    pub(crate) fn scroll_up(&mut self, from: usize, n: usize) {
+        let region = from..self.region.end;
+        let n = n.min(self.region.len());
+        if let Some(s) = self.selection.take() {
+            self.selection = s.scrolled(&region, n as i32, self.cols(), self.lines());
+        }
+        self.side.grid.scroll_up(region, n, self.blank);
+        self.changed = true;
+    }
+
+    pub(crate) fn scroll_down(&mut self, from: usize, n: usize) {
+        let region = from..self.region.end;
+        let n = n.min(region.len());
+        if let Some(s) = self.selection.take() {
+            self.selection = s.scrolled(&region, -(n as i32), self.cols(), self.lines());
+        }
+        self.side.grid.scroll_down(region, n, self.blank);
+        self.changed = true;
+    }
+
+    /// SU and SD.
+    pub(crate) fn scroll_region(&mut self, up: bool, n: usize) {
+        let top = self.region.start;
+        if up { self.scroll_up(top, n) } else { self.scroll_down(top, n) }
+    }
+
+    /// IL and DL.
+    pub(crate) fn shift_lines(&mut self, insert: bool, n: usize) {
+        let line = self.side.cursor.line;
+        if self.region.contains(&line) {
+            let n = n.min(self.lines() - line);
+            if insert { self.scroll_down(line, n) } else { self.scroll_up(line, n) }
+            // What went on below no longer does.
+            let end = self.region.end;
+            for l in [line.checked_sub(1), Some(if insert { end - 1 } else { end.saturating_sub(n).max(line + 1) - 1 })].into_iter().flatten() {
+                self.unwrap(l);
+            }
+            self.carriage_return();
+        }
+    }
+
+    /// This line does not go on in the next one.
+    fn unwrap(&mut self, line: usize) {
+        let last = self.cols() - 1;
+        let g = &mut self.side.grid;
+        g.row_mut(line).wrapped = false;
+        if g.cell(line, last).is_leading() {
+            g.open(line, last + 1).1[last].0 &= !WIDTH;
+        }
+    }
+
+    pub(crate) fn set_region(&mut self, top: usize, bottom: Option<usize>) {
+        let lines = self.lines();
+        let bottom = bottom.unwrap_or(lines).min(lines);
+        if top < bottom {
+            self.region = top - 1..bottom;
+            self.goto(0, 0);
+        }
+    }
+
+    /// Blank a line's cells without leaving half of a wide character on either side.
+    fn erase(&mut self, line: usize, cols: Range<usize>, blank: Cell) {
+        self.split(line, cols.start);
+        self.split(line, cols.end);
+        self.side.grid.erase(line, cols, blank);
+    }
+
+    /// Make sure no wide character stands across the left edge of `col`.
+    fn split(&mut self, line: usize, col: usize) {
+        let g = &mut self.side.grid;
+        if g.row(line).wide && col > 0 && col < g.cols && g.cell(line, col).is_spacer() {
+            let cells = g.open(line, col + 1).1;
+            cells[col].0 &= !WIDTH;
+            cells[col - 1] = cells[col - 1].emptied();
+        }
+    }
+
+    /// All cells of a line whose text is about to move, cut at `a` and `b`.
+    fn shift(&mut self, line: usize, a: usize, b: usize) -> &mut [Cell] {
+        self.split(line, a);
+        self.split(line, b);
+        let cols = self.cols();
+        let (row, cells) = self.side.grid.open(line, cols);
+        // These mean something only at the end of the line.
+        row.wrapped = false;
+        if cells[cols - 1].is_leading() {
+            cells[cols - 1].0 &= !WIDTH;
+        }
+        cells
+    }
+
+    /// ECH.
+    pub(crate) fn erase_chars(&mut self, n: usize) {
+        self.side.cursor.wrap = false;
+        let Cursor { line, col, .. } = self.side.cursor;
+        self.erase(line, col..(col + n).min(self.cols()), self.blank);
+    }
+
+    /// ICH and DCH.
+    pub(crate) fn shift_chars(&mut self, insert: bool, n: usize) {
+        self.side.cursor.wrap = false;
+        let Cursor { line, col, .. } = self.side.cursor;
+        let cols = self.cols();
+        let n = n.min(cols - col);
+        let blank = self.blank;
+        let cells = self.shift(line, col, if insert { cols - n } else { col + n });
+        if insert {
+            cells.copy_within(col..cols - n, col + n);
+            cells[col..col + n].fill(blank);
+        } else {
+            cells.copy_within(col + n.., col);
+            cells[cols - n..].fill(blank);
+        }
+    }
+
+    fn unselect(&mut self, lines: Range<i32>) {
+        self.selection = self.selection.take().filter(|s| !s.touches(&lines));
+    }
+
+    /// EL.
+    pub(crate) fn erase_line(&mut self, how: u16) {
+        let Cursor { line, col, wrap, .. } = self.side.cursor;
+        let cols = match how {
+            0 if wrap => return,
+            0 => col..self.cols(),
+            1 => 0..col + 1,
+            2 => 0..self.cols(),
+            _ => return,
+        };
+        self.erase(line, cols, self.blank);
+        self.unselect(line as i32..line as i32 + 1);
+    }
+
+    /// ED.
+    pub(crate) fn erase_screen(&mut self, how: u16) {
+        let Cursor { line, col, .. } = self.side.cursor;
+        let (lines, cols, blank) = (self.lines(), self.cols(), self.blank);
+        match how {
+            0 => {
+                self.erase(line, col..cols, blank);
+                (line + 1..lines).for_each(|l| self.side.grid.clear(l, blank));
+                self.unselect(line as i32..lines as i32);
+            }
+            1 => {
+                (0..line).for_each(|l| self.side.grid.clear(l, blank));
+                self.erase(line, 0..col + 1, blank);
+                self.unselect(0..line as i32 + 1);
+            }
+            2 => {
+                if !self.modes.contains(Modes::ALT_SCREEN) {
+                    // Keep what was there in the history.
+                    let n = self.side.grid.filled(&self.tables);
+                    self.side.grid.scroll_up(0..lines, n, blank);
+                }
+                (0..lines).for_each(|l| self.side.grid.clear(l, blank));
+                self.selection = None;
+            }
+            3 if self.history() > 0 => {
+                self.side.grid.history.clear();
+                self.side.grid.offset = 0;
+                self.unselect(i32::MIN..0);
+            }
+            _ => return,
+        }
+        self.changed = true;
+    }
+
+    pub(crate) fn fill_with_e(&mut self) {
+        self.region = 0..self.lines();
+        self.modes.set(Modes::ORIGIN, false);
+        self.goto(0, 0);
+        for line in 0..self.lines() {
+            self.side.grid.clear(line, Cell::new('E', 0));
+        }
+    }
+
+    // Style.
+
+    pub(crate) fn style(&mut self) -> &mut Style {
+        &mut self.side.cursor.style
+    }
+
+    /// Call after changing the style.
+    #[inline]
+    pub(crate) fn restyle(&mut self) {
+        let s = &self.side.cursor.style;
+        self.pen = self.tables.encode(s);
+        self.blank = match s.bg {
+            Color::Default => Cell(0),
+            bg => Cell(self.tables.encode(&Style { bg, ..Style::default() })),
+        };
+        self.sweep();
+    }
+
+    /// Forget styles that nothing uses any more, once there are many.
+    #[inline]
+    fn sweep(&mut self) {
+        if self.tables.full() {
+            self.sweep_now();
+        }
+    }
+
+    #[cold]
+    fn sweep_now(&mut self) {
+        let mut used = self.tables.used();
+        used.see(Cell(self.pen));
+        used.see(self.blank);
+        self.side.grid.mark(&mut used);
+        self.other.grid.mark(&mut used);
+        self.tables.sweep(used);
+    }
+
+    pub(crate) fn set_charset(&mut self, slot: usize, drawing: bool) {
+        self.side.cursor.drawing[slot] = drawing;
+    }
+    pub(crate) fn use_charset(&mut self, slot: usize) {
+        self.charset = slot;
+    }
+
+    // Modes.
+
+    fn swap_screen(&mut self) {
+        let entering = !self.modes.contains(Modes::ALT_SCREEN);
+        std::mem::swap(&mut self.side, &mut self.other);
+        self.modes.set(Modes::ALT_SCREEN, entering);
+        self.set_keys(self.side.keys.last().copied().unwrap_or(0), 1);
+        self.restyle();
+        self.selection = None;
+        self.changed = true;
+    }
+
+    /// DECSET and DECRST.
+    pub(crate) fn private_mode(&mut self, mode: u16, on: bool) {
+        match mode {
+            3 => {
+                self.set_region(1, None);
+                (0..self.lines()).for_each(|l| self.side.grid.clear(l, self.blank));
+            }
+            6 => {
+                self.modes.set(Modes::ORIGIN, on);
+                if on {
+                    self.goto(0, 0);
+                }
+            }
+            12 => {
+                self.blinking = on;
+                self.send(Event::CursorStyle);
+            }
+            1000 | 1002 | 1003 if on => self.modes.set(Modes::MOUSE, false),
+            1005 if on => self.modes.set(Modes::SGR_MOUSE, false),
+            1006 if on => self.modes.set(Modes::UTF8_MOUSE, false),
+            47 | 1047 => {
+                if on != self.modes.contains(Modes::ALT_SCREEN) {
+                    if mode == 1047 && !on {
+                        (0..self.lines()).for_each(|l| self.side.grid.clear(l, Cell(0)));
+                    }
+                    // Unlike 1049, the cursor stays where it is.
+                    self.other.cursor = self.side.cursor.clone();
+                    self.swap_screen();
+                }
+                return;
+            }
+            1048 => return if on { self.save_cursor() } else { self.restore_cursor() },
+            1049 => {
+                if on != self.modes.contains(Modes::ALT_SCREEN) {
+                    if on {
+                        self.save_cursor();
+                        self.other.cursor = Cursor { wrap: false, ..self.side.cursor.clone() };
+                    }
+                    self.swap_screen();
+                }
+                if on {
+                    (0..self.lines()).for_each(|l| self.side.grid.clear(l, self.blank));
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Some(m) = flag(mode) {
+            self.modes.set(m, on);
+        }
+    }
+
+    /// DECRQM.
+    pub(crate) fn report_private_mode(&self, mode: u16) {
+        let set = match mode {
+            12 => Some(self.blinking),
+            2026 => Some(false),
+            47 | 1047 => Some(self.modes.contains(Modes::ALT_SCREEN)),
+            _ => flag(mode).map(|m| self.modes.contains(m)),
+        };
+        self.reply(format!("\x1b[?{mode};{}$y", set.map_or(0, |s| if s { 1 } else { 2 })));
+    }
+
+    pub(crate) fn mode(&mut self, mode: u16, on: bool) {
+        match mode {
+            4 => self.modes.set(Modes::INSERT, on),
+            20 => self.modes.set(Modes::NEW_LINE, on),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn report_mode(&self, mode: u16) {
+        let set = match mode {
+            4 => Some(Modes::INSERT),
+            20 => Some(Modes::NEW_LINE),
+            _ => None,
+        };
+        self.reply(format!("\x1b[{mode};{}$y", set.map_or(0, |m| if self.modes.contains(m) { 1 } else { 2 })));
+    }
+
+    pub(crate) fn keypad(&mut self, app: bool) {
+        self.modes.set(Modes::APP_KEYPAD, app);
+    }
+
+    // Kitty's keyboard protocol.
+
+    /// `how`: 1 to replace, 2 to add, 3 to take away.
+    pub(crate) fn set_keys(&mut self, keys: u8, how: u16) {
+        let (new, old) = ((keys as u32 & 31) << KEYS, self.modes.0 & Modes::KITTY_KEYBOARD.0);
+        let all = match how {
+            2 => old | new,
+            3 => old & !new,
+            _ => new,
+        };
+        self.modes.0 = self.modes.0 & !Modes::KITTY_KEYBOARD.0 | all;
+    }
+    pub(crate) fn push_keys(&mut self, keys: u8) {
+        if self.side.keys.len() >= STACK {
+            self.side.keys.remove(0);
+        }
+        self.side.keys.push(keys & 31);
+        self.set_keys(keys, 1);
+    }
+    pub(crate) fn pop_keys(&mut self, n: usize) {
+        self.side.keys.truncate(self.side.keys.len().saturating_sub(n));
+        self.set_keys(self.side.keys.last().copied().unwrap_or(0), 1);
+    }
+    pub(crate) fn report_keys(&self) {
+        self.reply(format!("\x1b[?{}u", self.side.keys.last().unwrap_or(&0)));
+    }
+
+    // The rest.
+
+    pub(crate) fn report_position(&self, mark: &str) {
+        let from = if self.modes.contains(Modes::ORIGIN) { self.region.start } else { 0 };
+        let line = self.side.cursor.line.saturating_sub(from);
+        self.reply(format!("\x1b[{mark}{};{}R", line + 1, self.side.cursor.col + 1));
+    }
+
+    /// A setting as the sequence that makes it, without its last characters `what`.
+    pub(crate) fn setting(&self, what: &[u8]) -> Option<String> {
+        Some(match what {
+            b"m" => self.side.cursor.style.sequence(),
+            b"r" => format!("{};{}", self.region.start + 1, self.region.end),
+            b" q" => {
+                let (shape, blinks) = self.cursor_style();
+                let n = match shape {
+                    Shape::Block => 1,
+                    Shape::Underline => 3,
+                    Shape::Beam => 5,
+                };
+                (n + !blinks as u8).to_string()
+            }
+            _ => return None,
+        })
+    }
+
+    /// DECSTR: what a program may have left behind, but not what is on the screen.
+    pub(crate) fn soft_reset(&mut self) {
+        for (m, on) in [(Modes::SHOW_CURSOR, true), (Modes::LINE_WRAP, true), (Modes::ORIGIN, false), (Modes::INSERT, false), (Modes::APP_CURSOR, false), (Modes::APP_KEYPAD, false)] {
+            self.modes.set(m, on);
+        }
+        self.region = 0..self.lines();
+        self.charset = 0;
+        let c = &mut self.side.cursor;
+        (c.style, c.drawing) = (Style::default(), [false; 4]);
+        self.side.saved = Cursor::default();
+        self.restyle();
+    }
+
+    pub(crate) fn set_color(&mut self, i: usize, color: Option<u32>) {
+        self.changed |= i != CURSOR_COLOR && self.colors[i] != color;
+        self.colors[i] = color;
+    }
+
+    pub(crate) fn set_cursor(&mut self, shape: Option<Shape>, blinking: Option<bool>) {
+        self.shape = shape;
+        if let Some(b) = blinking {
+            self.blinking = b;
+            self.send(Event::CursorStyle);
+        }
+    }
+
+    pub(crate) fn set_title(&mut self, title: Option<String>) {
+        self.title.clone_from(&title);
+        self.send(Event::Title(title));
+    }
+    pub(crate) fn push_title(&mut self) {
+        if self.titles.len() >= STACK {
+            self.titles.remove(0);
+        }
+        self.titles.push(self.title.clone());
+    }
+    pub(crate) fn pop_title(&mut self) {
+        if let Some(t) = self.titles.pop() {
+            self.set_title(t);
+        }
+    }
+
+    /// RIS.
+    pub(crate) fn reset(&mut self) {
+        if self.modes.contains(Modes::ALT_SCREEN) {
+            std::mem::swap(&mut self.side, &mut self.other);
+        }
+        let size = Size { cols: self.cols(), lines: self.lines() };
+        let history = self.side.grid.limit;
+        self.side = Side::new(size, history);
+        self.other = Side::new(size, 0);
+        self.modes = Modes::default();
+        self.region = 0..size.lines;
+        self.tabs = (0..size.cols).map(|c| c % 8 == 0).collect();
+        (self.charset, self.shape, self.blinking) = (0, None, false);
+        (self.title, self.selection) = (None, None);
+        self.titles.clear();
+        self.restyle();
+        self.changed = true;
+        self.send(Event::CursorStyle);
+    }
+}
+
+/// Private modes that are nothing but a flag to look at later.
+fn flag(mode: u16) -> Option<Modes> {
+    Some(match mode {
+        1 => Modes::APP_CURSOR,
+        6 => Modes::ORIGIN,
+        7 => Modes::LINE_WRAP,
+        25 => Modes::SHOW_CURSOR,
+        1000 => Modes::MOUSE_CLICK,
+        1002 => Modes::MOUSE_DRAG,
+        1003 => Modes::MOUSE_MOTION,
+        1004 => Modes::FOCUS_IN_OUT,
+        1005 => Modes::UTF8_MOUSE,
+        1006 => Modes::SGR_MOUSE,
+        1007 => Modes::ALTERNATE_SCROLL,
+        1042 => Modes::URGENCY_HINTS,
+        1049 => Modes::ALT_SCREEN,
+        2004 => Modes::BRACKETED_PASTE,
+        _ => return None,
+    })
+}
+
+/// DEC's special graphics, from `_` to `~`.
+fn line_drawing(c: char) -> char {
+    const FROM: usize = '_' as usize;
+    const TO: [char; 32] = [
+        ' ', '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└', '┼', '⎺', '⎻', '─', '⎼', '⎽', '├', '┤', '┴', '┬',
+        '│', '≤', '≥', 'π', '≠', '£', '·',
+    ];
+    (c as usize).checked_sub(FROM).and_then(|i| TO.get(i)).copied().unwrap_or(c)
+}
+
+/// The underline attributes in the order of SGR 4:x.
+pub(crate) fn underline(n: u16) -> Option<u16> {
+    (n <= 5).then_some(attr::underline(n))
+}

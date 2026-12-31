@@ -1,0 +1,1325 @@
+# From libvterm, t/*.test. MIT, see LICENSES. Made by import.py.
+
+# 11state_movecursor: Implicit
+size 25 80 1000
+send "ABC"
+row 0
+col 3
+send "\b"
+row 0
+col 2
+send "\t"
+row 0
+col 8
+send "\r"
+row 0
+col 0
+send "\n"
+row 1
+col 0
+send "\u001b[4;2H"
+row 3
+col 1
+send "\b"
+row 3
+col 0
+send "\b"
+row 3
+col 0
+send "\u001b[4;80H"
+row 3
+col 79
+send "X"
+row 3
+col 79
+send "\b"
+row 3
+col 78
+send "\u001b[1;78H"
+row 0
+col 77
+send "\t"
+row 0
+col 79
+send "\t"
+row 0
+col 79
+
+# 11state_movecursor: Index
+size 25 80 1000
+send "ABC\u001bD"
+row 1
+col 3
+send "\u001bM"
+row 0
+col 3
+send "\u001bE"
+row 1
+col 0
+
+# 11state_movecursor: Cursor Forward
+size 25 80 1000
+send "\u001b[B"
+row 1
+col 0
+send "\u001b[3B"
+row 4
+col 0
+send "\u001b[0B"
+row 5
+col 0
+send "\u001b[C"
+row 5
+col 1
+send "\u001b[3C"
+row 5
+col 4
+send "\u001b[0C"
+row 5
+col 5
+send "\u001b[A"
+row 4
+col 5
+send "\u001b[3A"
+row 1
+col 5
+send "\u001b[0A"
+row 0
+col 5
+send "\u001b[D"
+row 0
+col 4
+send "\u001b[3D"
+row 0
+col 1
+send "\u001b[0D"
+row 0
+col 0
+send "   "
+row 0
+col 3
+send "\u001b[E"
+row 1
+col 0
+send "   "
+row 1
+col 3
+send "\u001b[2E"
+row 3
+col 0
+send "\u001b[0E"
+row 4
+col 0
+send "   "
+row 4
+col 3
+send "\u001b[F"
+row 3
+col 0
+send "   "
+row 3
+col 3
+send "\u001b[2F"
+row 1
+col 0
+send "\u001b[0F"
+row 0
+col 0
+send "\n"
+row 1
+col 0
+send "\u001b[20G"
+row 1
+col 19
+send "\u001b[G"
+row 1
+col 0
+send "\u001b[10;5H"
+row 9
+col 4
+send "\u001b[8H"
+row 7
+col 0
+send "\u001b[H"
+row 0
+col 0
+send "\u001b[10;78H"
+row 9
+col 77
+send "ABC"
+row 9
+col 79
+send "\u001b[10;80HC"
+row 9
+col 79
+send "X"
+row 10
+col 1
+
+# 11state_movecursor: Bounds Checking
+size 25 80 1000
+send "\u001b[A"
+row 0
+col 0
+send "\u001b[D"
+row 0
+col 0
+send "\u001b[25;80H"
+row 24
+col 79
+send "\u001b[B"
+row 24
+col 79
+send "\u001b[C"
+row 24
+col 79
+send "\u001b[E"
+row 24
+col 0
+send "\u001b[H"
+row 0
+col 0
+send "\u001b[F"
+row 0
+col 0
+send "\u001b[999G"
+row 0
+col 79
+send "\u001b[99;99H"
+row 24
+col 79
+
+# 11state_movecursor: Horizontal Position Absolute
+size 25 80 1000
+send "\u001b[5`"
+row 0
+col 4
+send "\u001b[3a"
+row 0
+col 7
+send "\u001b[3j"
+row 0
+col 4
+send "\u001b[3;3f"
+row 2
+col 2
+send "\u001b[5d"
+row 4
+col 2
+send "\u001b[2e"
+row 6
+col 2
+send "\u001b[2k"
+row 4
+col 2
+
+# 11state_movecursor: Horizontal Tab
+size 25 80 1000
+send "\t"
+row 0
+col 8
+send "   "
+row 0
+col 11
+send "\t"
+row 0
+col 16
+send "       "
+row 0
+col 23
+send "\t"
+row 0
+col 24
+send "        "
+row 0
+col 32
+send "\t"
+row 0
+col 40
+send "\u001b[I"
+row 0
+col 48
+send "\u001b[2I"
+row 0
+col 64
+send "\u001b[Z"
+row 0
+col 56
+send "\u001b[2Z"
+row 0
+col 40
+
+# 12state_scroll: Linefeed
+size 25 80 1000
+send "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+row 24
+col 0
+send "\n"
+row 24
+col 0
+
+# 12state_scroll: Linefeed in DECSTBM
+size 25 80 1000
+send "\u001b[1;10r"
+row 0
+col 0
+send "\n\n\n\n\n\n\n\n\n"
+row 9
+col 0
+send "\n"
+row 9
+col 0
+send "\u001b[20H"
+row 19
+col 0
+send "\n"
+row 20
+col 0
+send "\u001b[9;10r\u001b[10H\u001bM"
+row 8
+col 0
+send "\u001bM\u001b[25H"
+row 24
+col 0
+send "\n"
+row 24
+col 0
+send "\u001b[?69h\u001b[3;10r\u001b[10;40s\u001b[10;10H\n\u001bD\u001b[3;10H\u001bM\u001bP$qr\u001b\\"
+reply "\u001bP1$r3;10r\u001b\\"
+send "\u001bP$qs\u001b\\"
+reply "\u001bP1$r10;40s\u001b\\"
+send "\u001b[?69l\u001b[;0s\u001b[?69h"
+
+# 12state_scroll: Scroll Down
+size 25 80 1000
+send "\u001b[S"
+row 0
+col 0
+send "\u001b[2S"
+row 0
+col 0
+send "\u001b[100S\u001b[T"
+row 0
+col 0
+send "\u001b[2T"
+row 0
+col 0
+send "\u001b[100T\u001b[5;20r\u001b[S\u001b[T"
+
+# 12state_scroll: SD/SU in DECSTBM+DECSLRM
+size 25 80 1000
+send "\u001b[?69h\u001b[3;10r\u001b[10;40s"
+row 0
+col 0
+send "\u001b[3;10H"
+row 2
+col 9
+send "\u001b[S\u001b[?69l\u001b[S"
+
+# 12state_scroll: Scroll Down move+erase emulation
+size 25 80 1000
+send "\u001b[S"
+row 0
+col 0
+send "\u001b[2S"
+row 0
+col 0
+send "\u001b[T"
+row 0
+col 0
+send "\u001b[2T"
+row 0
+col 0
+send "\u001b[5;5H"
+row 4
+col 4
+send "\u001b[r"
+row 0
+col 0
+
+# 13state_edit: ICH
+size 25 80 1000
+row 0
+col 0
+send "ACD\u001b[2D"
+row 0
+col 1
+send "\u001b[@"
+row 0
+col 1
+send "B"
+row 0
+col 2
+send "\u001b[3@\u001b[?69h\u001b[;50s\u001b[20G\u001b[@\u001b[70G\u001b[@"
+
+# 13state_edit: DCH
+size 25 80 1000
+row 0
+col 0
+send "ABBC\u001b[3D"
+row 0
+col 1
+send "\u001b[P"
+row 0
+col 1
+send "\u001b[3P"
+row 0
+col 1
+send "\u001b[?69h\u001b[;50s\u001b[20G\u001b[P\u001b[70G\u001b[P"
+
+# 13state_edit: ECH
+size 25 80 1000
+row 0
+col 0
+send "ABC\u001b[2D"
+row 0
+col 1
+send "\u001b[X"
+row 0
+col 1
+send "\u001b[3X"
+row 0
+col 1
+send "\u001b[100X"
+
+# 13state_edit: IL
+size 25 80 1000
+row 0
+col 0
+send "A\r\nC"
+row 1
+col 1
+send "\u001b[L"
+row 1
+col 1
+send "\rB"
+row 1
+col 1
+send "\u001b[3L\u001b[5;15r\u001b[5H\u001b[L\u001b[20H\u001b[L\u001b[?69h\u001b[10;50s\u001b[5;10H\u001b[L"
+
+# 13state_edit: DL
+size 25 80 1000
+row 0
+col 0
+send "A\r\nB\r\nB\r\nC"
+row 3
+col 1
+send "\u001b[2H"
+row 1
+col 0
+send "\u001b[M"
+row 1
+col 0
+send "\u001b[3M"
+row 1
+col 0
+send "\u001b[5;15r\u001b[5H\u001b[M\u001b[20H\u001b[M\u001b[?69h\u001b[10;50s\u001b[5;10H\u001b[M"
+
+# 13state_edit: EL 0
+size 25 80 1000
+row 0
+col 0
+send "ABCDE\u001b[3D"
+row 0
+col 2
+send "\u001b[0K"
+row 0
+col 2
+
+# 13state_edit: EL 1
+size 25 80 1000
+row 0
+col 0
+send "ABCDE\u001b[3D"
+row 0
+col 2
+send "\u001b[1K"
+row 0
+col 2
+
+# 13state_edit: EL 2
+size 25 80 1000
+row 0
+col 0
+send "ABCDE\u001b[3D"
+row 0
+col 2
+send "\u001b[2K"
+row 0
+col 2
+
+# 13state_edit: SEL
+size 25 80 1000
+row 0
+col 0
+send "\u001b[11G"
+row 0
+col 10
+send "\u001b[?0K"
+row 0
+col 10
+send "\u001b[?1K"
+row 0
+col 10
+send "\u001b[?2K"
+row 0
+col 10
+
+# 13state_edit: ED 0
+size 25 80 1000
+row 0
+col 0
+send "\u001b[2;2H"
+row 1
+col 1
+send "\u001b[0J"
+row 1
+col 1
+
+# 13state_edit: ED 1
+size 25 80 1000
+row 0
+col 0
+send "\u001b[2;2H"
+row 1
+col 1
+send "\u001b[1J"
+row 1
+col 1
+
+# 13state_edit: ED 2
+size 25 80 1000
+row 0
+col 0
+send "\u001b[2;2H"
+row 1
+col 1
+send "\u001b[2J"
+row 1
+col 1
+send "\u001b[3J"
+
+# 13state_edit: SED
+size 25 80 1000
+send "\u001b[5;5H"
+row 4
+col 4
+send "\u001b[?0J"
+row 4
+col 4
+send "\u001b[?1J"
+row 4
+col 4
+send "\u001b[?2J"
+row 4
+col 4
+send "\u001b[2\"q\u001bP$q\"q\u001b\\"
+reply "\u001bP1$r2\"q\u001b\\"
+
+# 13state_edit: ICH move+erase emuation
+size 25 80 1000
+row 0
+col 0
+send "ACD\u001b[2D"
+row 0
+col 1
+send "\u001b[@"
+row 0
+col 1
+send "B"
+row 0
+col 2
+send "\u001b[3@"
+
+# 13state_edit: DCH move+erase emulation
+size 25 80 1000
+row 0
+col 0
+send "ABBC\u001b[3D"
+row 0
+col 1
+send "\u001b[P"
+row 0
+col 1
+send "\u001b[3P"
+row 0
+col 1
+
+# 15state_mode: Insert/Replace Mode
+size 25 80 1000
+row 0
+col 0
+send "AC\u001b[DB\u001b[4h\u001b[GAC\u001b[DBe\u0301"
+
+# 15state_mode: Newline/Linefeed mode
+size 25 80 1000
+row 0
+col 0
+send "\u001b[5G\n"
+row 1
+col 4
+send "\u001b[20h\u001b[5G\n"
+row 2
+col 0
+
+# 15state_mode: DEC origin mode
+size 25 80 1000
+row 0
+col 0
+send "\u001b[5;15r\u001b[H"
+row 0
+col 0
+send "\u001b[3;3H"
+row 2
+col 2
+send "\u001b[?6h\u001b[H"
+row 4
+col 0
+send "\u001b[3;3H"
+row 6
+col 2
+send "\u001b[?6h\u001b[?6$p"
+reply "\u001b[?6;1$y"
+send "\u001b[?6l\u001b[?6$p"
+reply "\u001b[?6;2$y"
+send "\u001b[?6h\u001b[?69h\u001b[20;60s\u001b[H"
+row 4
+col 19
+send "\u001b[?69l\u001b[H\u001b[10A"
+row 4
+col 0
+send "\u001b[20B"
+row 14
+col 0
+send "\u001b[?6l\u001b[r\u001b[?6h"
+row 0
+col 0
+
+# 16state_resize: Resize
+size 25 80 1000
+resize 27 85
+send "AB\u001b[79GCDE"
+row 0
+col 81
+resize 28 90
+row 0
+col 81
+send "FGHI"
+row 0
+col 85
+resize 25 80
+row 0
+col 79
+
+# 16state_resize: Resize grow doesn't cancel phantom
+size 25 80 1000
+send "\u001b[79GAB"
+row 0
+col 79
+resize 30 100
+row 0
+col 80
+send "C"
+row 0
+col 81
+
+# 17state_mouse: DECRQM on with mouse off
+size 25 80 1000
+send "\u001b[?1000$p"
+reply "\u001b[?1000;2$y"
+send "\u001b[?1002$p"
+reply "\u001b[?1002;2$y"
+send "\u001b[?1003$p"
+reply "\u001b[?1003;2$y"
+
+# 18state_termprops: Cursor visibility
+size 25 80 1000
+send "\u001b[?25h\u001b[?25$p"
+reply "\u001b[?25;1$y"
+send "\u001b[?25l\u001b[?25$p"
+reply "\u001b[?25;2$y"
+send "\u001b[?12h\u001b[?12$p"
+reply "\u001b[?12;1$y"
+send "\u001b[?12l\u001b[?12$p"
+reply "\u001b[?12;2$y"
+send "\u001b[3 q\u001b]2;Here is my title\u0007\u001b]2;Here is another title\u0007"
+
+# 20state_wrapping: 79th Column
+size 25 80 1000
+send "\u001b[75GAAAAA"
+row 0
+col 79
+send "A"
+row 0
+col 79
+send "B"
+row 1
+col 1
+send "\u001b[78GBBBCC"
+row 2
+col 2
+
+# 20state_wrapping: DEC Auto Wrap Mode
+size 25 80 1000
+send "\u001b[?7l\u001b[75GDDDDDD"
+row 0
+col 79
+send "D"
+row 0
+col 79
+send "\u001b[?7h\u001b[25;78HABC"
+row 24
+col 79
+send "D\u001b[25;78HABC"
+row 24
+col 79
+send "\u001b[25;1HD"
+
+# 21state_tabstops: Initial
+size 25 80 1000
+send "\tX\tX"
+row 0
+col 17
+send "\u001b[5G\u001bH\u001b[G\tX"
+row 0
+col 5
+send "\u001b[9G\u001b[g\u001b[G\tX\tX"
+row 0
+col 17
+send "\u001b[3g\u001b[50G\u001bH\u001b[G"
+row 0
+col 0
+send "\tX"
+row 0
+col 50
+
+# 21state_tabstops: Tabstops after resize
+size 25 80 1000
+resize 30 100
+send "\tX\tX\tX\tX\tX\tX\tX\tX\tX\tX\tX\tX"
+row 0
+col 97
+
+# 22state_save: Set up state
+size 25 80 1000
+send "\u001b[2;2H"
+row 1
+col 1
+send "\u001b[1m"
+pen "bold" 1
+send "\u001b[?1048h\u001b[5;5H"
+row 4
+col 4
+send "\u001b[4 q\u001b[22;4m"
+pen "bold" 0
+pen "underline" 1
+send "\u001b[?1048l"
+row 1
+col 1
+pen "bold" 1
+pen "underline" 0
+send "\u001b[2;2H\u001b7"
+row 1
+col 1
+send "\u001b[5;5H"
+row 4
+col 4
+send "\u001b8"
+row 1
+col 1
+send "\u001b[2;10H\u001b[?1048h\u001b[6;10H\u001b[?1048h\u001b[H"
+row 0
+col 0
+send "\u001b[?1048l"
+row 5
+col 9
+send "\u001b[H"
+row 0
+col 0
+send "\u001b[?1048l"
+row 5
+col 9
+
+# 26state_query: DA
+size 25 80 1000
+send "\u001b[c"
+reply "\u001b[?1;2c"
+
+# 26state_query: XTVERSION
+size 25 80 1000
+send "\u001b[>q"
+reply "\u001bP>|libvterm(0.3)\u001b\\"
+
+# 26state_query: DSR
+size 25 80 1000
+send "\u001b[5n"
+reply "\u001b[0n"
+send "\u001b[6n"
+reply "\u001b[1;1R"
+send "\u001b[10;10H\u001b[6n"
+reply "\u001b[10;10R"
+send "\u001b[?6n"
+reply "\u001b[?10;10R"
+send "\u001b[3 q\u001bP$q q\u001b\\"
+reply "\u001bP1$r3 q\u001b\\"
+send "\u001b[1;5;7m\u001bP$qm\u001b\\"
+reply "\u001bP1$r1;5;7m\u001b\\"
+send "\u001b[0;31;42m\u001bP$qm\u001b\\"
+reply "\u001bP1$r31;42m\u001b\\"
+send "\u001b[0;93;104m\u001bP$qm\u001b\\"
+reply "\u001bP1$r93;104m\u001b\\"
+send "\u001b[0;38:5:56;48:5:78m\u001bP$qm\u001b\\"
+reply "\u001bP1$r38:5:56;48:5:78m\u001b\\"
+send "\u001b[0;38:2:24:68:112;48:2:13:57:101m\u001bP$qm\u001b\\"
+reply "\u001bP1$r38:2:24:68:112;48:2:13:57:101m\u001b\\"
+send "\u001b G\u001b[5n"
+reply "\u009b0n"
+send "\u001b F"
+
+# 27state_reset: RIS homes cursor
+size 25 80 1000
+send "\u001b[5;5H"
+row 4
+col 4
+send "\u001bc"
+row 0
+col 0
+send "\u001b[5;10r\u001bc\u001b[25H\nABCDE\u001bc\u001b[5G\u001bH\u001b[G\t"
+row 0
+col 4
+send "\u001bc\t"
+row 0
+col 8
+
+# 28state_dbl_wh: Double Width, Single Height
+size 25 80 1000
+send "\u001b#6Hello"
+row 0
+col 5
+send "\u001b[40GAB"
+row 1
+col 1
+
+# 28state_dbl_wh: Double Height
+size 25 80 1000
+send "\u001b#3Hello"
+row 0
+col 5
+send "\r\n\u001b#4Hello"
+row 1
+col 5
+
+# 30state_pen: Reset
+size 25 80 1000
+send "\u001b[m"
+pen "bold" 0
+pen "underline" 0
+pen "italic" 0
+pen "reverse" 0
+pen "foreground" "default"
+pen "background" "default"
+send "\u001b[1m"
+pen "bold" 1
+send "\u001b[22m"
+pen "bold" 0
+send "\u001b[1m\u001b[m"
+pen "bold" 0
+send "\u001b[4m"
+pen "underline" 1
+send "\u001b[21m"
+pen "underline" 2
+send "\u001b[24m"
+pen "underline" 0
+send "\u001b[4m\u001b[4:0m"
+pen "underline" 0
+send "\u001b[4:1m"
+pen "underline" 1
+send "\u001b[4:2m"
+pen "underline" 2
+send "\u001b[4:3m"
+pen "underline" 3
+send "\u001b[4m\u001b[m"
+pen "underline" 0
+send "\u001b[3m"
+pen "italic" 1
+send "\u001b[23m"
+pen "italic" 0
+send "\u001b[3m\u001b[m"
+pen "italic" 0
+send "\u001b[5m\u001b[25m\u001b[5m\u001b[m\u001b[7m"
+pen "reverse" 1
+send "\u001b[27m"
+pen "reverse" 0
+send "\u001b[7m\u001b[m"
+pen "reverse" 0
+send "\u001b[11m\u001b[19m\u001b[10m\u001b[11m\u001b[m\u001b[31m"
+pen "foreground" 1
+send "\u001b[32m"
+pen "foreground" 2
+send "\u001b[34m"
+pen "foreground" 4
+send "\u001b[91m"
+pen "foreground" 9
+send "\u001b[38:2:10:20:30m"
+pen "foreground" [10, 20, 30]
+send "\u001b[38:5:1m"
+pen "foreground" 1
+send "\u001b[39m"
+pen "foreground" "default"
+send "\u001b[41m"
+pen "background" 1
+send "\u001b[42m"
+pen "background" 2
+send "\u001b[44m"
+pen "background" 4
+send "\u001b[101m"
+pen "background" 9
+send "\u001b[48:2:10:20:30m"
+pen "background" [10, 20, 30]
+send "\u001b[48:5:1m"
+pen "background" 1
+send "\u001b[49m"
+pen "background" "default"
+send "\u001b[m\u001b[1;37m"
+pen "bold" 1
+pen "foreground" 15
+send "\u001b[m\u001b[37;1m"
+pen "bold" 1
+pen "foreground" 15
+send "\u001b[73m\u001b[74m\u001b[75m\u001b[1;4m"
+pen "bold" 1
+pen "underline" 1
+send "\u001b[!p"
+pen "bold" 0
+pen "underline" 0
+
+# 32state_flow: Spillover text marks continuation on second line
+size 25 80 1000
+send "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n"
+wraps false -1 false
+wraps false 0 true
+
+# 32state_flow: CRLF in column 80 does not mark continuation
+size 25 80 1000
+send "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\r\nBBBBBBBBBBBBBBBBBBBB\r\n"
+wraps false -1 false
+wraps false 0 false
+
+# 32state_flow: EL cancels continuation of following line
+size 25 80 1000
+send "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+wraps false 0 true
+send "\u001bM\u001b[79G\u001b[K"
+wraps false 0 false
+
+# 60screen_ascii: Get
+size 25 80 1000
+send "ABC"
+rect 0 0 1 3 ["ABC"]
+rect 0 0 1 80 ["ABC"]
+cluster false 0 0 "A"
+width false 0 0 "narrow"
+cluster false 0 1 "B"
+width false 0 1 "narrow"
+cluster false 0 2 "C"
+width false 0 2 "narrow"
+line 0 "ABC"
+send "\u001b[H"
+line 0 "ABC"
+send "E"
+line 0 "EBC"
+
+# 60screen_ascii: Erase
+size 25 80 1000
+send "ABCDE\u001b[H\u001b[K"
+line 0 ""
+
+# 60screen_ascii: Copycell
+size 25 80 1000
+send "ABC\u001b[H\u001b[@1"
+line 0 "1ABC"
+
+# 60screen_ascii: Copycell (2)
+size 25 80 1000
+send "ABC\u001b[H\u001b[P"
+rect 0 0 1 1 ["B"]
+rect 0 1 1 2 ["C"]
+rect 0 0 1 80 ["BC"]
+
+# 60screen_ascii: Space padding
+size 25 80 1000
+send "Hello\u001b[CWorld"
+line 0 "Hello World"
+
+# 60screen_ascii: Linefeed padding
+size 25 80 1000
+send "Hello\r\nWorld"
+rect 0 0 2 80 ["Hello", "World"]
+
+# 60screen_ascii: Altscreen
+size 25 80 1000
+send "P"
+line 0 "P"
+send "\u001b[?1049h"
+line 0 ""
+send "\u001b[2K\u001b[HA"
+line 0 "A"
+send "\u001b[?1049l"
+line 0 "P"
+
+# 61screen_unicode: Single width UTF-8
+size 25 80 1000
+send "\u00c1\u00e9"
+line 0 "\u00c1\u00e9"
+cluster false 0 0 "\u00c1"
+width false 0 0 "narrow"
+
+# 61screen_unicode: Wide char
+size 25 80 1000
+send "0123\u001b[H\uff10"
+line 0 "\uff1023"
+cluster false 0 0 "\uff10"
+width false 0 0 "wide"
+
+# 61screen_unicode: Combining char
+size 25 80 1000
+send "0123\u001b[He\u0301"
+line 0 "e\u0301123"
+cluster false 0 0 "e\u0301"
+width false 0 0 "narrow"
+
+# 61screen_unicode: 10 combining accents should not crash
+size 25 80 1000
+send "e\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308\u0309\u030a"
+cluster false 0 0 "e\u0301\u0302\u0303\u0304\u0305"
+width false 0 0 "narrow"
+
+# 61screen_unicode: 40 combining accents in two split writes of 20 should not crash
+size 25 80 1000
+send "e\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301"
+cluster false 0 0 "e\u0301\u0301\u0301\u0301\u0301"
+width false 0 0 "narrow"
+
+# 61screen_unicode: Outputing CJK doublewidth in 80th column should wraparound to next line and not crash"
+size 25 80 1000
+send "\u001b[80G\uff10"
+cluster false 0 79 " "
+width false 0 79 "narrow"
+cluster false 1 0 "\uff10"
+width false 1 0 "wide"
+
+# 62screen_damage: Merge scroll*2 with damage
+size 25 80 1000
+send "\u001b[25H\r\nABCDE\b\b\b\u001b[2P\r\n"
+line 23 "ABE"
+
+# 63screen_resize: Resize wider preserves cells
+size 25 80 1000
+resize 25 80
+send "AB\r\nCD"
+rect 0 0 1 80 ["AB"]
+rect 1 0 2 80 ["CD"]
+resize 25 100
+rect 0 0 1 100 ["AB"]
+rect 1 0 2 100 ["CD"]
+
+# 63screen_resize: Resize wider allows print in new area
+size 25 100 1000
+resize 25 80
+send "AB\u001b[79GCD"
+rect 0 0 1 2 ["AB"]
+rect 0 78 1 80 ["CD"]
+resize 25 100
+rect 0 0 1 2 ["AB"]
+rect 0 78 1 80 ["CD"]
+send "E"
+rect 0 78 1 81 ["CDE"]
+
+# 63screen_resize: Resize shorter with blanks just truncates
+size 25 100 1000
+resize 25 80
+send "Top\u001b[10HLine 10"
+line 0 "Top"
+line 9 "Line 10"
+row 9
+col 7
+resize 20 80
+line 0 "Top"
+line 9 "Line 10"
+row 9
+col 7
+
+# 63screen_resize: Resize shorter with content must scroll
+size 20 80 1000
+resize 25 80
+send "Top\u001b[25HLine 25\u001b[15H"
+line 0 "Top"
+line 24 "Line 25"
+row 14
+col 0
+resize 20 80
+line 19 "Line 25"
+row 9
+col 0
+
+# 63screen_resize: Resize shorter does not lose line with cursor
+size 20 80 1000
+resize 25 80
+send "\u001b[24HLine 24\r\nLine 25\r\n"
+line 23 "Line 25"
+row 24
+col 0
+resize 24 80
+line 22 "Line 25"
+row 23
+col 0
+
+# 63screen_resize: Resize shorter does not send the cursor to a negative row
+size 24 80 1000
+resize 25 80
+send "\u001b[24HLine 24\r\nLine 25\u001b[H"
+row 0
+col 0
+resize 20 80
+row 0
+col 0
+
+# 63screen_resize: Resize taller attempts to pop scrollback
+size 20 80 1000
+resize 25 80
+send "Line 1\u001b[25HBottom\u001b[15H"
+line 24 "Bottom"
+row 14
+col 0
+resize 30 80
+line 29 "Bottom"
+row 19
+col 0
+
+# 63screen_resize: Resize can operate on altscreen
+size 30 80 1000
+resize 25 80
+send "Main screen\u001b[?1049h\u001b[HAlt screen"
+resize 30 80
+line 0 "Alt screen"
+send "\u001b[?1049l"
+line 0 "Main screen"
+
+# 64screen_pen: Plain
+size 25 80 1000
+send "A"
+cluster false 0 0 "A"
+width false 0 0 "narrow"
+send "\u001b[1mB"
+cluster false 0 1 "B"
+width false 0 1 "narrow"
+send "\u001b[3mC"
+cluster false 0 2 "C"
+width false 0 2 "narrow"
+send "\u001b[4mD"
+cluster false 0 3 "D"
+width false 0 3 "narrow"
+send "\u001b[mE"
+cluster false 0 4 "E"
+width false 0 4 "narrow"
+send "\u001b[11mF\u001b[m"
+cluster false 0 5 "F"
+width false 0 5 "narrow"
+send "\u001b[31mG\u001b[m"
+cluster false 0 6 "G"
+width false 0 6 "narrow"
+send "\u001b[42mH\u001b[m"
+cluster false 0 7 "H"
+width false 0 7 "narrow"
+send "x\u001b[74m0\u001b[73m2\u001b[m"
+cluster false 0 10 "2"
+width false 0 10 "narrow"
+send "\u001b[H\u001b[7;33;44m\u001b[K"
+cluster false 0 79 " "
+width false 0 79 "narrow"
+send "R\u001b[?5h\u001b[?5$p"
+reply "\u001b[?5;1$y"
+send "\u001b[?5l\u001b[?5$p"
+reply "\u001b[?5;2$y"
+
+# 65screen_protect: Selective erase
+size 25 80 1000
+send "A\u001b[1\"qB\u001b[\"qC"
+line 0 "ABC"
+send "\u001b[G\u001b[?J"
+line 0 " B"
+
+# 65screen_protect: Non-selective erase
+size 25 80 1000
+send "A\u001b[1\"qB\u001b[\"qC"
+line 0 "ABC"
+send "\u001b[G\u001b[J"
+line 0 ""
+
+# 67screen_dbl_wh: Single Width, Single Height
+size 25 80 1000
+send "\u001b#5abcde"
+cluster false 0 0 "a"
+width false 0 0 "narrow"
+
+# 67screen_dbl_wh: Double Width, Single Height
+size 25 80 1000
+send "\u001b#6abcde"
+cluster false 0 0 "a"
+width false 0 0 "narrow"
+
+# 67screen_dbl_wh: Double Height
+size 25 80 1000
+send "\u001b#3abcde\r\n\u001b#4abcde"
+cluster false 0 0 "a"
+width false 0 0 "narrow"
+cluster false 1 0 "a"
+width false 1 0 "narrow"
+
+# 67screen_dbl_wh: Late change
+size 25 80 1000
+send "abcde"
+cluster false 0 0 "a"
+width false 0 0 "narrow"
+send "\u001b#6"
+cluster false 0 0 "a"
+width false 0 0 "narrow"
+
+# 67screen_dbl_wh: DWL doesn't spill over on scroll
+size 25 80 1000
+send "\u001b[25H\u001b#6Final\r\n"
+cluster false 23 0 "F"
+width false 23 0 "narrow"
+cluster false 24 0 " "
+width false 24 0 "narrow"
+
+# 69screen_pushline: Spillover text marks continuation on second line
+size 25 80 1000
+send "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n"
+wraps false -1 false
+wraps false 0 true
+send "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+
+# 69screen_reflow: Resize wider reflows wide lines
+size 5 10 1000
+send "AAAAAAAAAAAA"
+line 0 "AAAAAAAAAA"
+line 1 "AA"
+wraps false 0 true
+row 1
+col 2
+resize 5 15
+line 0 "AAAAAAAAAAAA"
+line 1 ""
+wraps false 0 false
+row 0
+col 12
+resize 5 20
+line 0 "AAAAAAAAAAAA"
+line 1 ""
+wraps false 0 false
+row 0
+col 12
+
+# 69screen_reflow: Resize narrower can create continuation lines
+size 5 20 1000
+resize 5 10
+send "ABCDEFGHI"
+line 0 "ABCDEFGHI"
+line 1 ""
+wraps false 0 false
+row 0
+col 9
+resize 5 8
+line 0 "ABCDEFGH"
+line 1 "I"
+wraps false 0 true
+row 1
+col 1
+resize 5 6
+line 0 "ABCDEF"
+line 1 "GHI"
+wraps false 0 true
+row 1
+col 3
+
+# 69screen_reflow: Shell wrapped prompt behaviour
+size 5 6 1000
+resize 5 10
+send "PROMPT GOES HERE\r\n> \r\n\r\nPROMPT GOES HERE\r\n> "
+line 0 ">"
+line 1 ""
+line 2 "PROMPT GOE"
+line 3 "S HERE"
+wraps false 2 true
+line 4 ">"
+row 4
+col 2
+resize 5 11
+line 0 ">"
+line 1 ""
+line 2 "PROMPT GOES"
+line 3 " HERE"
+wraps false 2 true
+line 4 ">"
+row 4
+col 2
+resize 5 12
+line 0 ">"
+line 1 ""
+line 2 "PROMPT GOES"
+line 3 "HERE"
+wraps false 2 true
+line 4 ">"
+row 4
+col 2
+resize 5 16
+line 0 ">"
+line 1 ""
+line 2 "PROMPT GOES HERE"
+wraps false 2 false
+line 3 ">"
+row 3
+col 2
+
+# 69screen_reflow: Cursor goes missing
+size 5 16 1000
+resize 5 5
+resize 3 1
+send "\u001b[2;1Habc\r\n\u001b[H"
+resize 1 1
+row 0
+col 0
+
+# 90vttest_01-movement-2: Output
+size 25 80 1000
+send "\u001b[3;21r\u001b[?6h\u001b[19;1HA\u001b[19;80Ha\n\u001b[18;80HaB\u001b[19;80HB\b b\n\u001b[19;80HC\b\b\t\tc\u001b[19;2H\bC\n\u001b[19;80H\n\u001b[18;1HD\u001b[18;80Hd\u001b[19;1HE\u001b[19;80He\n\u001b[18;80HeF\u001b[19;80HF\b f\n\u001b[19;80HG\b\b\t\tg\u001b[19;2H\bG\n\u001b[19;80H\n\u001b[18;1HH\u001b[18;80Hh\u001b[19;1HI\u001b[19;80Hi\n\u001b[18;80HiJ\u001b[19;80HJ\b j\n\u001b[19;80HK\b\b\t\tk\u001b[19;2H\bK\n\u001b[19;80H\n\u001b[18;1HL\u001b[18;80Hl\u001b[19;1HM\u001b[19;80Hm\n\u001b[18;80HmN\u001b[19;80HN\b n\n\u001b[19;80HO\b\b\t\to\u001b[19;2H\bO\n\u001b[19;80H\n\u001b[18;1HP\u001b[18;80Hp\u001b[19;1HQ\u001b[19;80Hq\n\u001b[18;80HqR\u001b[19;80HR\b r\n\u001b[19;80HS\b\b\t\ts\u001b[19;2H\bS\n\u001b[19;80H\n\u001b[18;1HT\u001b[18;80Ht\u001b[19;1HU\u001b[19;80Hu\n\u001b[18;80HuV\u001b[19;80HV\b v\n\u001b[19;80HW\b\b\t\tw\u001b[19;2H\bW\n\u001b[19;80H\n\u001b[18;1HX\u001b[18;80Hx\u001b[19;1HY\u001b[19;80Hy\n\u001b[18;80HyZ\u001b[19;80HZ\b z\n"
+line 10 "Q                                                                              q"
+line 11 "R                                                                              r"
+line 12 "S                                                                              s"
+line 13 "T                                                                              t"
+line 14 "U                                                                              u"
+line 15 "V                                                                              v"
+line 16 "W                                                                              w"
+line 17 "X                                                                              x"
+line 18 "Y                                                                              y"
+line 19 "Z                                                                              z"
+line 20 ""
+row 20
+col 79
+
+# 90vttest_01-movement-4: Output
+size 25 80 1000
+send "\u001b[00000000004;000000001HT\u001b[00000000004;000000002Hh\u001b[00000000004;000000003Hi\u001b[00000000004;000000004Hs\u001b[00000000004;000000005H \u001b[00000000004;000000006Hi\u001b[00000000004;000000007Hs\u001b[00000000004;000000008H \u001b[00000000004;000000009Ha\u001b[00000000004;0000000010H \u001b[00000000004;0000000011Hc\u001b[00000000004;0000000012Ho\u001b[00000000004;0000000013Hr\u001b[00000000004;0000000014Hr\u001b[00000000004;0000000015He\u001b[00000000004;0000000016Hc\u001b[00000000004;0000000017Ht\u001b[00000000004;0000000018H \u001b[00000000004;0000000019Hs\u001b[00000000004;0000000020He\u001b[00000000004;0000000021Hn\u001b[00000000004;0000000022Ht\u001b[00000000004;0000000023He\u001b[00000000004;0000000024Hn\u001b[00000000004;0000000025Hc\u001b[00000000004;0000000026He"
+line 3 "This is a correct sentence"
+
+# 90vttest_02-screen-3: Output
+size 25 80 1000
+send "\u001b[?6h\u001b[23;24r\nBottom\u001b[1;1HAbove"
+line 22 "Above"
+line 23 "Bottom"
+
+# 90vttest_02-screen-4: Output
+size 25 80 1000
+send "\u001b[?6l\u001b[23;24r\u001b[24;1HBottom\u001b[1;1HTop"
+line 23 "Bottom"

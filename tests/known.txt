@@ -1,0 +1,156 @@
+# Where rutty differs from a test of another terminal, and why. Read by conformance.rs.
+
+MISSING -- left and right margins (DECLRMM, DECSLRM), and what works inside them (DECIC, DECDC, DECBI, DECFI):
+    libvterm: 12state_scroll: Linefeed in DECSTBM
+    libvterm: 13state_edit: IL
+    libvterm: 15state_mode: DEC origin mode
+    ghostty: VS15 narrows wide cell under restored pending cursor
+    ghostty: print right margin wrap
+    ghostty: print right margin wrap dirty tracking
+    ghostty: print right margin outside wrap
+    ghostty: print wide after pending wrap from outside right margin
+    ghostty: print narrow after pending wrap from outside right margin
+    ghostty: print wide wrapping from outside right margin lands on margin
+    ghostty: print grapheme widened at outside right margin wraps onto margin
+    ghostty: print wide char at right margin does not create spacer head
+    ghostty: horizontal tabs with left margin in origin mode
+    ghostty: setLeftAndRightMargin simple
+    ghostty: setLeftAndRightMargin left only
+    ghostty: setLeftAndRightMargin left and right
+    ghostty: insertLines left/right scroll region
+    ghostty: scrollUp left/right scroll region
+    ghostty: scrollUp left/right scroll region hyperlink
+    ghostty: scrollUp full top/bottomleft/right scroll region
+    ghostty: scrollUp with max_scrollback_bytes zero and left/right margin
+    ghostty: scrollDown left/right scroll region
+    ghostty: scrollDown left/right scroll region hyperlink
+    ghostty: scrollDown outside of left/right scroll region
+    ghostty: reverseIndex left/right margins
+    ghostty: reverseIndex outside left/right margins
+    ghostty: index outside left/right margin
+    ghostty: index inside left/right margin
+    ghostty: cursorLeft stops at left margin
+    ghostty: backspace at left margin
+    ghostty: cursorLeft reverse wrap with pending wrap above top margin
+    ghostty: cursorLeft reverse wrap before left margin
+    ghostty: cursorRight left of right margin
+    ghostty: deleteLines left/right scroll region
+    ghostty: deleteLines left/right scroll region from top
+    ghostty: deleteLines left/right scroll region high count
+    ghostty: deleteLines wide character spacer head left scroll margin
+    ghostty: deleteLines wide character spacer head right scroll margin
+    ghostty: deleteLines wide character spacer head left and right scroll margin
+    ghostty: deleteLines wide character spacer head left (< 2) and right scroll margin
+    ghostty: deleteLines wide characters split by left/right scroll region boundaries
+    ghostty: insertBlanks inside left/right scroll region
+    ghostty: insertBlanks left/right scroll region large count
+    ghostty: insertBlanks wide char straddling right margin
+    ghostty: insertBlanks wide char spacer_tail orphaned beyond right margin
+    ghostty: deleteChars outside scroll region
+    ghostty: deleteChars inside scroll region
+    ghostty: deleteChars wide char across right margin
+    ghostty: insertColumns
+    ghostty: insertColumns with margins
+    ghostty: deleteColumns
+    ghostty: deleteColumns with margins
+    ghostty: backIndex moves cursor left
+    ghostty: backIndex scrolls at left margin
+    ghostty: forwardIndex moves cursor right
+    ghostty: forwardIndex scrolls at right margin
+    ghostty: forwardIndex scrolls whole screen at right edge
+
+MISSING -- characters joined by a zero-width joiner, skin tones and variation selectors as one (mode 2027):
+    ghostty: print invalid VS16 non-grapheme
+    ghostty: print multicodepoint grapheme, mode 2027
+    ghostty: keypad sequence VS16
+    ghostty: Fitzpatrick skin tone next valid base
+    ghostty: multicodepoint grapheme marks dirty on every codepoint
+    ghostty: VS15 to make narrow character
+    ghostty: print invalid VS15 following emoji is wide
+    ghostty: print invalid VS15 in emoji ZWJ sequence
+    ghostty: VS15 to make narrow character with pending wrap
+    ghostty: VS16 to make wide character on next line
+    ghostty: VS16 to make wide character on next line with hyperlink
+    ghostty: grapheme transfer when widening wraps to the next line
+    ghostty: VS16 to make wide character with pending wrap
+    ghostty: VS16 to make wide character with mode 2027
+    ghostty: VS16 repeated with mode 2027
+    ghostty: print invalid VS16 grapheme
+    ghostty: print invalid VS16 with second char
+    ghostty: print Devanagari grapheme should be wide
+    ghostty: print Devanagari grapheme should be wide on next line
+    ghostty: overwrite multicodepoint grapheme clears grapheme data
+    ghostty: overwrite multicodepoint grapheme tail clears grapheme data
+    ghostty: VS16 moving a character to the next line keeps it unmapped
+    ghostty: disabled wraparound with wide grapheme and half space
+    ghostty: insertLines multi-codepoint graphemes
+    ghostty: insertBlanks deleting graphemes
+    ghostty: insertBlanks shift graphemes
+
+MISSING -- text protected from erasing (DECSCA, DECSED, DECSEL, SPA):
+    libvterm: 13state_edit: SED
+    libvterm: 65screen_protect: Selective erase
+    ghostty: eraseChars protected attributes respected with iso
+    ghostty: eraseLine right protected attributes respected with iso
+    ghostty: eraseLine right protected requested
+    ghostty: eraseLine left protected attributes respected with iso
+    ghostty: eraseLine left protected requested
+    ghostty: eraseLine complete protected attributes respected with iso
+    ghostty: eraseLine complete protected requested
+    ghostty: eraseDisplay below protected attributes respected with iso
+    ghostty: eraseDisplay above protected attributes respected with iso
+    ghostty: eraseDisplay protected complete
+    ghostty: eraseDisplay protected below
+    ghostty: eraseDisplay protected above
+
+MISSING -- going back over a wrapped line (modes 45 and 1045):
+    ghostty: cursorLeft reverse wrap with pending wrap state
+    ghostty: cursorLeft reverse wrap extended with pending wrap state
+    ghostty: cursorLeft reverse wrap
+    ghostty: cursorLeft extended reverse wrap
+    ghostty: cursorLeft extended reverse wrap above top scroll region
+
+MISSING -- lines of double width and height (DECDWL, DECDHL):
+    libvterm: 28state_dbl_wh: Double Width, Single Height
+
+MISSING -- inverting the whole screen (DECSCNM), blinking text, shell prompt marks that keep a prompt from being rewrapped:
+    libvterm: 26state_query: DSR
+    libvterm: 64screen_pen: Plain
+    libvterm: 69screen_reflow: Shell wrapped prompt behaviour
+    ghostty: resize reflow doesn't join a prompt onto the row above
+    ghostty: OSC133P at x=0 keeps a wrapped prompt's wrap
+
+ON PURPOSE -- what the terminal says it is:
+    libvterm: 26state_query: DA
+    libvterm: 26state_query: XTVERSION
+
+ON PURPOSE -- at least 2 columns, for wide characters:
+    ghostty: input that forces scroll
+    ghostty: print wide char in single-width terminal
+
+ON PURPOSE -- as xterm and Ghostty, unlike the source of the test: SGR 21 is a double underline, DECALN homes the cursor, entering the alternate screen forgets a pending wrap, IL and DL go to column 0:
+    alacritty: decaln_reset
+    alacritty: saved_cursor_alt
+    alacritty: underline
+
+ON PURPOSE -- as xterm and Alacritty: erasing to the end of a line that is exactly full, or its start, does not eat its last character:
+    ghostty: eraseLine resets pending wrap
+    ghostty: eraseLine left resets wrap
+
+ON PURPOSE -- a line that wraps goes on being one, for copying and resizing, unless its end is erased; a wide character that did not fit leaves a mark:
+    libvterm: 61screen_unicode: Outputing CJK doublewidth in 80th column should wraparound to next line and not crash"
+    ghostty: eraseChars resets wrap
+    ghostty: eraseChars wide char wrap boundary conditions
+    ghostty: eraseChars clearing wrapped wide char marks spacer head row dirty
+    ghostty: deleteLines wide character spacer head
+    ghostty: deleteChars wide char wrap boundary conditions
+
+ON PURPOSE -- resizing wraps text and blank space before the cursor anew:
+    libvterm: 16state_resize: Resize
+    ghostty: saveCursor resize
+
+THE TEST -- it stands for something libvterm's user would do (bright bold colors, history given back, a limit on accents):
+    libvterm: 30state_pen: Reset
+    libvterm: 61screen_unicode: 10 combining accents should not crash
+    libvterm: 61screen_unicode: 40 combining accents in two split writes of 20 should not crash
+    libvterm: 63screen_resize: Resize taller attempts to pop scrollback

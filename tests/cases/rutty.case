@@ -1,0 +1,146 @@
+# rutty's own cases, in the form that README.md describes. Every bug found gets one.
+
+# plain text
+size 3 10 0
+send "hello"
+screen ["hello"]
+row 0
+col 5
+
+# a character cut in two between reads, then text, is not lost
+size 3 10 0
+send "漢a"
+screen ["漢a"]
+
+# DCH leaves text before the cursor alone
+size 2 10 0
+send "abcdef\u001b[1;3H\u001b[2P"
+screen ["abef"]
+
+# a scroll region below the screen is ignored
+size 3 10 0
+send "\u001b[9;12rabc\r\ndef\r\nghi\r\njkl"
+screen ["def", "ghi", "jkl"]
+
+# ED 1 on the second line clears the first
+size 3 10 0
+send "aaa\r\nbbb\r\nccc\u001b[2;2H\u001b[1J"
+screen ["", "  b", "ccc"]
+
+# half of a wide character does not stay
+size 2 10 0
+send "a漢b\u001b[1;3H\u001b[X"
+screen ["a  b"]
+send "\u001b[2;1H漢字\u001b[2;2H\u001b[K"
+line 1 ""
+
+# a tab over accents keeps them
+size 2 20 0
+send " \u0301\r\tb"
+cluster false 0 0 " \u0301"
+col 9
+
+# back-tab forgets a pending wrap
+size 2 10 0
+send "0123456789\u001b[ZX"
+screen ["01234567X9"]
+
+# scrolling history away and coming back wide
+size 2 4 100
+send "ab漢cd"
+history 0
+resize 2 10
+screen ["ab漢cd"]
+
+# a line keeps its text when narrowed and widened again
+size 4 20 100
+send "the quick brown fox"
+resize 4 7
+screen ["the qui", "ck brow", "n fox"]
+resize 4 20
+screen ["the quick brown fox"]
+
+# deleting more lines than the region holds
+size 5 5 0
+send "a\r\nb\r\nc\r\nd\r\ne\u001b[1;3r\u001b[2;1H\u001b[99M"
+screen ["a", "", "", "d", "e"]
+
+# cursor up and down stop at the scroll region, from inside it only
+size 6 5 0
+send "\u001b[2;4r\u001b[3;1H\u001b[9A"
+row 1
+send "\u001b[9B"
+row 3
+send "\u001b[6;1H\u001b[9A"
+row 1
+send "\u001b[1;1H\u001b[9A"
+row 0
+
+# origin mode: moving and asking count from the region
+size 8 10 0
+send "\u001b[3;6r\u001b[?6h\u001b[2;2H\u001b[6n"
+row 3
+reply "\u001b[2;2R"
+send "\u001b[A\u001b[5G"
+row 2
+col 4
+
+# newline mode
+size 3 5 0
+send "\u001b[20hab\ncd"
+screen ["ab", "cd"]
+
+# making the window shorter keeps text below the cursor
+size 5 5 100
+send "a\r\nb\r\nc\r\nd\r\ne\u001b[4;1H"
+resize 3 5
+screen ["c", "d", "e"]
+row 1
+history 2
+
+# making it shorter drops empty lines first
+size 5 5 100
+send "a\r\nb"
+resize 3 5
+screen ["a", "b"]
+history 0
+
+# screens 47 and 1047 keep the cursor, 1049 gives it back
+size 3 5 0
+send "ab\u001b[?1047h\r\nc\u001b[?1047l"
+row 1
+col 1
+screen ["ab"]
+send "\u001b[?1049h\u001b[3;4H\u001b[?1049l"
+row 1
+col 1
+
+# soft reset
+size 4 5 0
+send "\u001b[2;3r\u001b[?6h\u001b[4h\u001b[1m\u001b[!p"
+send "\u001b[4;1HabX\u001b[1Gc"
+line 3 "cbX"
+pen "bold" 0
+
+# questions about settings
+size 10 20 0
+send "\u001b[3;7r\u001bP$qr\u001b\\"
+reply "\u001bP1$r3;7r\u001b\\"
+send "\u001b[1;4:3;38;5;200;44m\u001bP$qm\u001b\\"
+reply "\u001bP1$r1;4:3;38:5:200;44m\u001b\\"
+send "\u001bP$qz\u001b\\"
+reply "\u001bP0$r\u001b\\"
+send "\u001bPq#0;2;0;0;0\u001b\\x"
+line 0 "x"
+
+# the clipboard and the screen cannot be read by programs
+size 3 10 0
+send "secret\u001b]52;c;?\u0007\u001b[1;1;1;1;1;6*y\u001b[21t"
+reply ""
+
+# deleting a line does not leave the mark of a wide character that wrapped
+size 3 5 0
+send "abcd漢\r\nzz\u001b[2;1H\u001b[M"
+screen ["abcd", "zz"]
+wraps false 0 false
+width false 0 4 "narrow"

@@ -1,0 +1,2084 @@
+# From Ghostty, src/terminal/Terminal.zig. MIT, see LICENSES. Made by import.py.
+
+# input with no control characters
+size 40 40 1000
+send "hello"
+row 0
+col 5
+screen ["hello"]
+
+# input with basic wraparound
+size 40 5 1000
+send "helloworldabc12"
+row 2
+col 4
+pending true
+screen ["hello", "world", "abc12"]
+
+# input that forces scroll
+size 5 1 1000
+send "abcdef"
+row 4
+col 0
+screen ["b", "c", "d", "e", "f"]
+
+# zero-width character at start
+size 80 80 1000
+send "\u200d"
+row 0
+col 0
+
+# zero-width character attaches to pending wrap cell
+size 2 2 1000
+send "\u001b[?2027lx\u00e5\u0332"
+screen ["x\u00e5\u0332"]
+
+# print wide char
+size 80 80 1000
+send "\ud83d\ude00"
+row 0
+col 2
+char true 0 0 "\ud83d\ude00"
+width true 0 0 "wide"
+width true 0 1 "spacer_tail"
+
+# print wide char at edge creates spacer head
+size 10 10 1000
+send "\u001b[1;10H\ud83d\ude00"
+row 1
+col 2
+width true 0 9 "spacer_head"
+char true 1 0 "\ud83d\ude00"
+width true 1 0 "wide"
+width true 1 1 "spacer_tail"
+
+# print wide char in single-width terminal
+size 80 1 1000
+send "\ud83d\ude00"
+row 0
+col 0
+pending true
+char true 0 0 " "
+width true 0 0 "narrow"
+
+# print over wide char at 0,0
+size 80 80 1000
+send "\ud83d\ude00\u001b[0;0HA"
+row 0
+col 1
+char true 0 0 "A"
+width true 0 0 "narrow"
+char true 0 1 " "
+width true 0 1 "narrow"
+
+# print over wide char at col 0 corrupts previous row
+size 3 10 1000
+send "\u4e2d\u4e2d\u4e2d\u4e2d\u4e2d\u4e2d\u4e2d\u4e2d\u4e2d\u4e2d\u001b[2;1HA"
+width true 1 0 "narrow"
+width true 0 8 "wide"
+width true 0 9 "spacer_tail"
+
+# print over wide spacer tail
+size 5 5 1000
+send "\u6a4b\u001b[1;2HX"
+char true 0 0 " "
+width true 0 0 "narrow"
+char true 0 1 "X"
+width true 0 1 "narrow"
+screen [" X"]
+
+# print multicodepoint grapheme, disabled mode 2027
+size 80 80 1000
+send "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"
+row 0
+col 6
+char true 0 0 "\ud83d\udc68"
+marked true 0 0 true
+width true 0 0 "wide"
+char true 0 1 " "
+marked true 0 1 false
+width true 0 1 "spacer_tail"
+char true 0 2 "\ud83d\udc69"
+marked true 0 2 true
+width true 0 2 "wide"
+char true 0 3 " "
+marked true 0 3 false
+width true 0 3 "spacer_tail"
+char true 0 4 "\ud83d\udc67"
+marked true 0 4 false
+width true 0 4 "wide"
+char true 0 5 " "
+marked true 0 5 false
+width true 0 5 "spacer_tail"
+
+# VS16 doesn't make character with 2027 disabled
+size 5 5 1000
+send "\u001b[?2027l\u2764\ufe0f"
+screen ["\u2764\ufe0f"]
+char true 0 0 "\u2764"
+marked true 0 0 true
+width true 0 0 "narrow"
+
+# print invalid VS16 non-grapheme
+size 80 80 1000
+send "x\ufe0f"
+row 0
+col 1
+char true 0 0 "x"
+marked true 0 0 false
+width true 0 0 "narrow"
+char true 0 1 " "
+
+# variation selectors apply to preceding codepoint
+size 5 5 1000
+send "\u001b[?2027h\ud83c\udff4\u200d\u2620\ufe0f"
+char true 0 0 "\ud83c\udff4"
+marked true 0 0 true
+
+# print multicodepoint grapheme, mode 2027
+size 80 80 1000
+send "\u001b[?2027h\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"
+row 0
+col 2
+char true 0 0 "\ud83d\udc68"
+marked true 0 0 true
+width true 0 0 "wide"
+char true 0 1 " "
+marked true 0 1 false
+width true 0 1 "spacer_tail"
+
+# keypad sequence VS15
+size 80 80 1000
+send "\u001b[?2027h#\ufe0e"
+row 0
+col 1
+char true 0 0 "#"
+marked true 0 0 true
+width true 0 0 "narrow"
+
+# keypad sequence VS16
+size 80 80 1000
+send "\u001b[?2027h#\ufe0f"
+row 0
+col 2
+char true 0 0 "#"
+marked true 0 0 true
+width true 0 0 "wide"
+
+# Fitzpatrick skin tone next valid base
+size 80 80 1000
+send "\u001b[?2027h\ud83d\udc4b\ud83c\udfff"
+row 0
+col 2
+char true 0 0 "\ud83d\udc4b"
+marked true 0 0 true
+width true 0 0 "wide"
+
+# Fitzpatrick skin tone next to non-base
+size 80 80 1000
+send "\u001b[?2027h\"\ud83c\udfff\""
+row 0
+col 4
+char true 0 0 "\""
+marked true 0 0 false
+width true 0 0 "narrow"
+char true 0 1 "\ud83c\udfff"
+marked true 0 1 false
+width true 0 1 "wide"
+char true 0 3 "\""
+marked true 0 3 false
+width true 0 3 "narrow"
+
+# multicodepoint grapheme marks dirty on every codepoint
+size 80 80 1000
+send "\u001b[?2027h\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"
+row 0
+col 2
+
+# VS15 to make narrow character
+size 5 5 1000
+send "\u001b[?2027h\u2614"
+row 0
+col 2
+send "\ufe0e"
+row 0
+col 1
+screen ["\u2614\ufe0e"]
+char true 0 0 "\u2614"
+marked true 0 0 true
+width true 0 0 "narrow"
+
+# VS15 on already narrow emoji
+size 5 5 1000
+send "\u001b[?2027h\u26c8\ufe0e"
+row 0
+col 1
+screen ["\u26c8\ufe0e"]
+char true 0 0 "\u26c8"
+marked true 0 0 true
+width true 0 0 "narrow"
+
+# print invalid VS15 following emoji is wide
+size 80 80 1000
+send "\u001b[?2027h\ud83e\udde0\ufe0e"
+row 0
+col 2
+char true 0 0 "\ud83e\udde0"
+marked true 0 0 false
+width true 0 0 "wide"
+char true 0 1 " "
+width true 0 1 "spacer_tail"
+
+# print invalid VS15 in emoji ZWJ sequence
+size 80 80 1000
+send "\u001b[?2027h\ud83d\udc69\ufe0e\u200d\ud83d\udc66"
+row 0
+col 2
+char true 0 0 "\ud83d\udc69"
+marked true 0 0 true
+width true 0 0 "wide"
+char true 0 1 " "
+width true 0 1 "spacer_tail"
+
+# VS15 to make narrow character with pending wrap
+size 5 4 1000
+send "\u001b[?2027h\ud83c\udf4b\u2614"
+row 0
+col 3
+pending true
+send "\ufe0e"
+row 0
+col 3
+pending false
+screen ["\ud83c\udf4b\u2614\ufe0e"]
+char true 0 2 "\u2614"
+marked true 0 2 true
+width true 0 2 "narrow"
+
+# VS15 narrows wide cell under cursor with wraparound disabled
+size 5 5 1000
+send "\u001b[?2027h\u001b[?7l\u001b[1;4H\u2614\u001b[?69h\u001b[1;4s\u001b[1;4H\ufe0e"
+col 3
+pending false
+
+# VS15 narrows wide cell under restored pending cursor
+size 5 5 1000
+send "\u001b[?2027h\u001b[?69h\u001b[1;4s\u001b[1;4HX"
+pending true
+send "\u001b7\u001b[1;5s\u001b[1;4H\u2614\u001b8"
+pending true
+send "\ufe0e"
+col 4
+pending false
+
+# VS16 to make wide character on next line
+size 5 3 1000
+send "\u001b[?2027h\u001b[2C#"
+col 2
+pending true
+send "\ufe0f"
+row 1
+col 2
+pending false
+char true 0 2 " "
+marked true 0 2 false
+width true 0 2 "spacer_head"
+char true 1 0 "#"
+marked true 1 0 true
+width true 1 0 "wide"
+char true 1 1 " "
+marked true 1 1 false
+width true 1 1 "spacer_tail"
+
+# VS16 to make wide character on next line with hyperlink
+size 5 3 1000
+send "\u001b[?2027h\u001b]8;;http://example.com\u001b\\\u001b[2C#"
+col 2
+pending true
+send "\ufe0f"
+row 1
+col 2
+pending false
+char true 0 2 " "
+width true 0 2 "spacer_head"
+linked true 0 2 true
+wraps true 0 true
+char true 1 0 "#"
+marked true 1 0 true
+width true 1 0 "wide"
+linked true 1 0 true
+char true 1 1 " "
+width true 1 1 "spacer_tail"
+linked true 1 1 true
+
+# grapheme transfer when widening wraps to the next line
+size 5 3 1000
+send "\u001b[?2027h\u001b[2C\u263a\u200d\u2764"
+width true 0 2 "spacer_head"
+wraps true 0 true
+char true 1 0 "\u263a"
+width true 1 0 "wide"
+width true 1 1 "spacer_tail"
+
+# VS16 to make wide character with pending wrap
+size 5 3 1000
+send "\u001b[?2027h\u001b[1C#"
+col 2
+pending false
+send "\ufe0f"
+col 2
+row 0
+pending true
+char true 0 1 "#"
+marked true 0 1 true
+width true 0 1 "wide"
+char true 0 2 " "
+marked true 0 2 false
+width true 0 2 "spacer_tail"
+
+# VS16 to make wide character with mode 2027
+size 5 5 1000
+send "\u001b[?2027h\u2764\ufe0f"
+screen ["\u2764\ufe0f"]
+char true 0 0 "\u2764"
+marked true 0 0 true
+width true 0 0 "wide"
+
+# VS16 repeated with mode 2027
+size 5 5 1000
+send "\u001b[?2027h\u2764\ufe0f\u2764\ufe0f"
+screen ["\u2764\ufe0f\u2764\ufe0f"]
+char true 0 0 "\u2764"
+marked true 0 0 true
+width true 0 0 "wide"
+char true 0 2 "\u2764"
+marked true 0 2 true
+width true 0 2 "wide"
+
+# print invalid VS16 grapheme
+size 80 80 1000
+send "\u001b[?2027hx\ufe0f"
+row 0
+col 1
+char true 0 0 "x"
+marked true 0 0 false
+width true 0 0 "narrow"
+char true 0 1 " "
+width true 0 1 "narrow"
+
+# print invalid VS16 with second char
+size 80 80 1000
+send "\u001b[?2027hx\ufe0fy"
+row 0
+col 2
+char true 0 0 "x"
+marked true 0 0 false
+width true 0 0 "narrow"
+char true 0 1 "y"
+marked true 0 1 false
+width true 0 1 "narrow"
+
+# print grapheme ò (o with nonspacing mark) should be narrow
+size 5 5 1000
+send "\u001b[?2027ho\u0300"
+row 0
+col 1
+char true 0 0 "o"
+marked true 0 0 true
+width true 0 0 "narrow"
+
+# print Devanagari grapheme should be wide
+size 5 5 1000
+send "\u001b[?2027h\u0915\u094d\u200d\u0937"
+row 0
+col 2
+char true 0 0 "\u0915"
+marked true 0 0 true
+width true 0 0 "wide"
+width true 0 1 "spacer_tail"
+
+# print Devanagari grapheme should be wide on next line
+size 5 3 1000
+send "\u001b[?2027h\u001b[2C\u0915\u094d\u200d"
+col 2
+pending true
+send "\u0937"
+row 1
+col 2
+pending false
+char true 0 2 " "
+marked true 0 2 false
+width true 0 2 "spacer_head"
+char true 1 0 "\u0915"
+marked true 1 0 true
+width true 1 0 "wide"
+width true 1 1 "spacer_tail"
+
+# print invalid VS16 with second char (combining)
+size 80 80 1000
+send "\u001b[?2027hn\ufe0f\u0303"
+row 0
+col 1
+char true 0 0 "n"
+marked true 0 0 true
+width true 0 0 "narrow"
+char true 0 1 " "
+width true 0 1 "narrow"
+
+# overwrite grapheme should clear grapheme data
+size 5 5 1000
+send "\u001b[?2027h\u26c8\ufe0e\u001b[1;1HA"
+screen ["A"]
+char true 0 0 "A"
+marked true 0 0 false
+width true 0 0 "narrow"
+
+# overwrite multicodepoint grapheme clears grapheme data
+size 10 10 1000
+send "\u001b[?2027h\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"
+row 0
+col 2
+send "\u001b[1;1HX"
+row 0
+col 1
+screen ["X"]
+
+# overwrite multicodepoint grapheme tail clears grapheme data
+size 10 10 1000
+send "\u001b[?2027h\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"
+row 0
+col 2
+send "\u001b[1;2HX"
+screen [" X"]
+row 0
+col 2
+
+# print breaks valid grapheme cluster with Prepend + ASCII for speed
+size 5 5 1000
+send "\u001b[?2027h_\u06001"
+row 0
+col 3
+char true 0 1 "\u0600"
+marked true 0 1 false
+width true 0 1 "narrow"
+char true 0 2 "1"
+marked true 0 2 false
+width true 0 2 "narrow"
+
+# print charset
+size 80 80 1000
+send "\u001b)0\u001b*0\u001b+0`\u001b(B`\u001b(B`\u001b(0`"
+screen ["```\u25c6"]
+
+# print charset outside of ASCII
+size 80 80 1000
+send "\u001b)0\u001b*0\u001b+0\u001b(0`\ud83d\ude00"
+screen ["\u25c6\ud83d\ude00"]
+
+# print wide codepoint in a charset prints it unmapped
+size 2 10 1000
+send "\u001b(0`\ud83d\ude00a"
+col 4
+char true 0 1 "\ud83d\ude00"
+width true 0 1 "wide"
+screen ["\u25c6\ud83d\ude00\u2592"]
+
+# VS16 moving a character to the next line keeps it unmapped
+size 5 3 1000
+send "\u001b[?2027h\u001b[2C#\u001b(A\ufe0f"
+char true 1 0 "#"
+width true 1 0 "wide"
+
+# print invoke charset
+size 80 80 1000
+send "\u001b)0`\u000e``\u000f`"
+screen ["`\u25c6\u25c6`"]
+
+# soft wrap
+size 80 3 1000
+send "hello"
+row 1
+col 2
+screen ["hel", "lo"]
+
+# disabled wraparound with wide char and one space
+size 5 5 1000
+send "\u001b[?7lAAAA\ud83d\udea8"
+row 0
+col 4
+screen ["AAAA"]
+char true 0 4 " "
+width true 0 4 "narrow"
+
+# disabled wraparound with wide char and no space
+size 5 5 1000
+send "\u001b[?7lAAAAA\ud83d\udea8"
+row 0
+col 4
+screen ["AAAAA"]
+char true 0 4 "A"
+width true 0 4 "narrow"
+
+# disabled wraparound with wide grapheme and half space
+size 5 5 1000
+send "\u001b[?2027h\u001b[?7lAAAA\u2764\ufe0f"
+row 0
+col 4
+screen ["AAAA\u2764"]
+char true 0 4 "\u2764"
+width true 0 4 "narrow"
+
+# print right margin wrap
+size 5 10 1000
+send "123456789\u001b[?69h\u001b[3;5s\u001b[1;5HXY"
+screen ["1234X6789", "  Y"]
+wraps false 0 false
+
+# print right margin wrap dirty tracking
+size 5 10 1000
+send "123456789\u001b[?69h\u001b[3;5s\u001b[1;5HXY"
+screen ["1234X6789", "  Y"]
+
+# print right margin outside
+size 5 10 1000
+send "123456789\u001b[?69h\u001b[3;5s\u001b[1;6HXY"
+screen ["12345XY89"]
+
+# print right margin outside wrap
+size 5 10 1000
+send "123456789\u001b[?69h\u001b[3;5s\u001b[1;10HXY"
+screen ["123456789X", "  Y"]
+
+# print wide after pending wrap from outside right margin
+size 3 5 1000
+send "\u001b[?69h\u001b[1;2s\u001b[1;4H  "
+col 4
+pending true
+send "\ud83c\udde6"
+row 1
+col 1
+pending true
+send "X"
+row 2
+col 1
+screen ["", "\ud83c\udde6", "X"]
+
+# print narrow after pending wrap from outside right margin
+size 3 5 1000
+send "\u001b[?69h\u001b[1;2s\u001b[1;5HA"
+pending true
+send "B"
+row 1
+col 1
+pending false
+send "C"
+col 1
+pending true
+send "D"
+row 2
+col 1
+screen ["    A", "BC", "D"]
+
+# print wide wrapping from outside right margin lands on margin
+size 3 5 1000
+send "\u001b[?69h\u001b[1;2s\u001b[1;5H\ud83c\udde6"
+row 1
+col 1
+pending true
+width true 0 4 "spacer_head"
+wraps true 0 true
+
+# print grapheme widened at outside right margin wraps onto margin
+size 3 5 1000
+send "\u001b[?2027h\u001b[?69h\u001b[1;2s\u001b[1;5H\u261d"
+pending true
+send "\ufe0f"
+row 1
+col 1
+pending true
+char true 1 0 "\u261d"
+width true 1 0 "wide"
+
+# print wide char at right margin does not create spacer head
+size 10 10 1000
+send "\u001b[?69h\u001b[3;5s\u001b[1;5H\ud83d\ude00"
+row 1
+col 4
+char true 0 4 " "
+width true 0 4 "narrow"
+wraps true 0 false
+char true 1 2 "\ud83d\ude00"
+width true 1 2 "wide"
+width true 1 3 "spacer_tail"
+
+# print wide char at right edge with hyperlink
+size 5 10 1000
+send "\u001b]8;;http://example.com\u001b\\\u001b[1;10H\u4e2d"
+row 1
+col 2
+width true 0 9 "spacer_head"
+linked true 0 9 true
+wraps true 0 true
+char true 1 0 "\u4e2d"
+width true 1 0 "wide"
+linked true 1 0 true
+width true 1 1 "spacer_tail"
+linked true 1 1 true
+
+# linefeed and carriage return
+size 80 80 1000
+send "hello\r\nworld"
+row 1
+col 5
+screen ["hello", "world"]
+
+# linefeed mode automatic carriage return
+size 10 10 1000
+send "\u001b[20h123456\nX"
+screen ["123456", "X"]
+
+# backspace
+size 80 80 1000
+send "hello\by"
+row 0
+col 5
+screen ["helly"]
+
+# horizontal tabs
+size 5 20 1000
+send "1\t"
+col 8
+send "\t"
+col 16
+send "\t"
+col 19
+send "\t"
+col 19
+
+# horizontal tabs with left margin in origin mode
+size 5 20 1000
+send "\u001b[?6h\u001b7\u001b[3;6s\u001b8\u001b[1;2HX\u001b[ZA"
+screen ["  AX"]
+
+# horizontal tab back with cursor before left margin
+size 5 20 1000
+send "\u001b[?6h\u001b7\u001b[?69h\u001b[5;0s\u001b8\u001b[ZX"
+screen ["X"]
+
+# cursorPos resets wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1;1H"
+pending false
+send "X"
+screen ["XBCDE"]
+
+# cursorPos off the screen
+size 5 5 1000
+send "\u001b[500;500HX"
+screen ["", "", "", "", "    X"]
+
+# setTopAndBottomMargin simple
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[0;0r\u001b[1T"
+screen ["", "ABC", "DEF", "GHI"]
+
+# setTopAndBottomMargin top only
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;0r\u001b[1T"
+screen ["ABC", "", "DEF", "GHI"]
+
+# setTopAndBottomMargin top and bottom
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[1;2r\u001b[1T"
+screen ["", "ABC", "GHI"]
+
+# setTopAndBottomMargin top equal to bottom
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2r\u001b[1T"
+screen ["", "ABC", "DEF", "GHI"]
+
+# setLeftAndRightMargin simple
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[?69h\u001b[0;0s\u001b[1X"
+screen [" BC", "DEF", "GHI"]
+
+# setLeftAndRightMargin left only
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[?69h\u001b[2;0s\u001b[1;2H\u001b[1L"
+screen ["A", "DBC", "GEF", " HI"]
+
+# setLeftAndRightMargin left and right
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[?69h\u001b[1;2s\u001b[1;2H\u001b[1L"
+screen ["  C", "ABF", "DEI", "GH"]
+
+# setLeftAndRightMargin left equal right
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[?69h\u001b[2;2s\u001b[1;2H\u001b[1L"
+screen ["", "ABC", "DEF", "GHI"]
+
+# setLeftAndRightMargin mode 69 unset
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[?69l\u001b[1;2s\u001b[1;2H\u001b[1L"
+screen ["", "ABC", "DEF", "GHI"]
+
+# insertLines colors with bg color
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[48;2;255;0;0m\u001b[1L"
+screen ["ABC", "", "DEF", "GHI"]
+
+# insertLines handles style refs
+size 3 5 1000
+send "ABC\r\nDEF\r\n\u001b[1mGHI\u001b[m\u001b[2;2H\u001b[1L"
+screen ["ABC", "", "DEF"]
+
+# insertLines outside of scroll region
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[3;4r\u001b[2;2H\u001b[1L"
+screen ["ABC", "DEF", "GHI"]
+
+# insertLines top/bottom scroll region
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\r\n123\u001b[1;3r\u001b[2;2H\u001b[1L"
+screen ["ABC", "", "DEF", "123"]
+
+# insertLines (legacy test)
+size 5 2 1000
+send "A\r\nB\r\nC\r\nD\r\nE\u001b[2;1H\u001b[2L"
+screen ["A", "", "", "B", "C"]
+
+# insertLines with scroll region
+size 6 2 1000
+send "A\r\nB\r\nC\r\nD\r\nE\u001b[1;2r\u001b[1;1H\u001b[1LX"
+screen ["X", "A", "C", "D", "E"]
+
+# insertLines more than remaining
+size 5 2 1000
+send "A\r\nB\r\nC\r\nD\r\nE\u001b[2;1H\u001b[20L"
+screen ["A"]
+
+# insertLines resets pending wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1L"
+pending false
+send "B"
+screen ["B", "ABCDE"]
+
+# insertLines resets wrap
+size 3 3 1000
+send "1\r\nABCDEF\u001b[1;1H\u001b[1LX"
+screen ["X", "1", "ABC"]
+wraps false 2 false
+
+# insertLines multi-codepoint graphemes
+size 5 5 1000
+send "\u001b[?2027hABC\r\n\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\r\nGHI\u001b[2;2H\u001b[1L"
+screen ["ABC", "", "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", "GHI"]
+
+# insertLines left/right scroll region
+size 10 10 1000
+send "ABC123\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[2;2H\u001b[1L"
+screen ["ABC123", "D   56", "GEF489", " HI7"]
+
+# scrollUp moves hyperlink
+size 5 5 1000
+send "ABC\r\n\u001b]8;;http://example.com\u001b\\DEF\u001b]8;;\u001b\\\r\nGHI\u001b[2;2H\u001b[1S"
+screen ["DEF", "GHI"]
+
+# scrollUp clears hyperlink
+size 5 5 1000
+send "\u001b]8;;http://example.com\u001b\\ABC\u001b]8;;\u001b\\\r\nDEF\r\nGHI\u001b[2;2H\u001b[1S"
+screen ["DEF", "GHI"]
+
+# scrollUp top/bottom scroll region
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;3r\u001b[1;1H\u001b[1S"
+screen ["ABC", "GHI"]
+
+# scrollUp left/right scroll region
+size 10 10 1000
+send "ABC123\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[2;2H\u001b[1S"
+screen ["AEF423", "DHI756", "G   89"]
+
+# scrollUp left/right scroll region hyperlink
+size 10 10 1000
+send "ABC123\r\n\u001b]8;;http://example.com\u001b\\DEF456\u001b]8;;\u001b\\\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[2;2H\u001b[1S"
+screen ["AEF423", "DHI756", "G   89"]
+
+# scrollUp preserves pending wrap
+size 5 5 1000
+send "\u001b[1;5HA\u001b[2;5HB\u001b[3;5HC\u001b[1SX"
+screen ["    B", "    C", "", "X"]
+
+# scrollUp full top/bottom region
+size 5 5 1000
+send "top\u001b[5;1HABCDE\u001b[2;5r\u001b[4S"
+screen ["top"]
+
+# scrollUp full top/bottomleft/right scroll region
+size 5 5 1000
+send "top\u001b[5;1HABCDE\u001b[?69h\u001b[2;5r\u001b[2;4s\u001b[4S"
+screen ["top", "", "", "", "A   E"]
+
+# scrollUp with max_scrollback_bytes zero and top margin
+size 5 5 0
+send "AAAAA\r\nBBBBB\r\nCCCCC\r\nDDDDD\u001b[2;5r\u001b[1S"
+screen ["AAAAA", "CCCCC", "DDDDD"]
+
+# scrollUp with max_scrollback_bytes zero and left/right margin
+size 5 10 0
+send "AAAAABBBBB\r\nCCCCCDDDDD\r\nEEEEEFFFFF\u001b[?69h\u001b[2;6s\u001b[1S"
+screen ["ACCCCDBBBB", "CEEEEFDDDD", "E     FFFF"]
+
+# scrollDown simple
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[1T"
+screen ["", "ABC", "DEF", "GHI"]
+
+# scrollDown hyperlink moves
+size 5 5 1000
+send "\u001b]8;;http://example.com\u001b\\ABC\u001b]8;;\u001b\\\r\nDEF\r\nGHI\u001b[2;2H\u001b[1T"
+screen ["", "ABC", "DEF", "GHI"]
+
+# scrollDown outside of scroll region
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[3;4r\u001b[2;2H\u001b[1T"
+screen ["ABC", "DEF", "", "GHI"]
+
+# scrollDown left/right scroll region
+size 10 10 1000
+send "ABC123\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[2;2H\u001b[1T"
+screen ["A   23", "DBC156", "GEF489", " HI7"]
+
+# scrollDown left/right scroll region hyperlink
+size 10 10 1000
+send "\u001b]8;;http://example.com\u001b\\ABC123\u001b]8;;\u001b\\\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[2;2H\u001b[1T"
+screen ["A   23", "DBC156", "GEF489", " HI7"]
+
+# scrollDown outside of left/right scroll region
+size 10 10 1000
+send "ABC123\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[1;1H\u001b[1T"
+screen ["A   23", "DBC156", "GEF489", " HI7"]
+
+# scrollDown preserves pending wrap
+size 10 5 1000
+send "\u001b[1;5HA\u001b[2;5HB\u001b[3;5HC\u001b[1TX"
+screen ["", "    A", "    B", "X   C"]
+
+# eraseChars simple operation
+size 5 5 1000
+send "ABC\u001b[1;1H\u001b[2XX"
+screen ["X C"]
+
+# eraseChars beyond screen edge
+size 5 5 1000
+send "  ABC\u001b[1;4H\u001b[10X"
+screen ["  A"]
+
+# eraseChars wide character
+size 5 5 1000
+send "\u6a4bBC\u001b[1;1H\u001b[1XX"
+screen ["X BC"]
+
+# eraseChars resets pending wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1X"
+pending false
+send "X"
+screen ["ABCDX"]
+
+# eraseChars resets wrap
+size 5 5 1000
+send "ABCDE123"
+wraps false 0 true
+send "\u001b[1;1H\u001b[1X"
+wraps false 0 false
+send "X"
+screen ["XBCDE", "123"]
+
+# eraseChars preserves background sgr
+size 10 10 1000
+send "ABC\u001b[1;1H\u001b[48;2;255;0;0m\u001b[2X"
+screen ["  C"]
+back false 0 0 [255, 0, 0]
+back false 0 1 [255, 0, 0]
+
+# eraseChars protected attributes respected with iso
+size 5 5 1000
+send "\u001bVABC\u001b[1;1H\u001b[2X"
+screen ["ABC"]
+
+# eraseChars protected attributes ignored with dec most recent
+size 5 5 1000
+send "\u001bVABC\u001b[1\"q\u001bW\u001b[1;1H\u001b[2X"
+screen ["  C"]
+
+# eraseChars protected attributes ignored with dec set
+size 5 5 1000
+send "\u001b[1\"qABC\u001b[1;1H\u001b[2X"
+screen ["  C"]
+
+# eraseChars wide char boundary conditions
+size 1 8 1000
+send "\ud83d\ude00a\ud83d\ude00b\ud83d\ude00"
+screen ["\ud83d\ude00a\ud83d\ude00b\ud83d\ude00"]
+send "\u001b[1;2H\u001b[3X"
+screen ["     b\ud83d\ude00"]
+
+# eraseChars wide char splits proper cell boundaries
+size 1 30 1000
+send "x\u98df\u3079\u3066\u4e0b\u3055\u3044"
+screen ["x\u98df\u3079\u3066\u4e0b\u3055\u3044"]
+send "\u001b[1;6H\u001b[4X"
+screen ["x\u98df\u3079    \u3055\u3044"]
+
+# eraseChars wide char wrap boundary conditions
+size 3 8 1000
+send ".......\ud83d\ude00abcde\ud83d\ude00......"
+screen [".......", "\ud83d\ude00abcde", "\ud83d\ude00......"]
+joined [".......\ud83d\ude00abcde\ud83d\ude00......"]
+send "\u001b[2;2H\u001b[3X"
+screen [".......", "    cde", "\ud83d\ude00......"]
+joined [".......     cde", "\ud83d\ude00......"]
+
+# eraseChars clearing wrapped wide char marks spacer head row dirty
+size 3 5 1000
+send "ABCD\u5b57"
+width true 0 4 "spacer_head"
+wraps true 0 true
+send "\u001b[2;1H\u001b[1X"
+width true 0 4 "narrow"
+
+# reverseIndex
+size 5 2 1000
+send "A\r\nB\r\nC\u001bMD\r\n\r\n"
+screen ["A", "BD", "C"]
+
+# reverseIndex from the top
+size 5 2 1000
+send "A\r\nB\r\n\r\n\u001b[1;1H\u001bMD\r\n\u001b[1;1H\u001bME\r\n"
+screen ["E", "D", "A", "B"]
+
+# reverseIndex top of scrolling region
+size 10 2 1000
+send "\u001b[2;1HA\r\nB\r\nC\r\nD\r\n\u001b[2;5r\u001b[2;1H\u001bMX"
+screen ["", "X", "A", "B", "C"]
+
+# reverseIndex top of screen
+size 5 5 1000
+send "A\u001b[2;1HB\u001b[3;1HC\u001b[1;1H\u001bMX"
+screen ["X", "A", "B", "C"]
+
+# reverseIndex not top of screen
+size 5 5 1000
+send "A\u001b[2;1HB\u001b[3;1HC\u001b[2;1H\u001bMX"
+screen ["X", "B", "C"]
+
+# reverseIndex top/bottom margins
+size 5 5 1000
+send "A\u001b[2;1HB\u001b[3;1HC\u001b[2;3r\u001b[2;1H\u001bM"
+screen ["A", "", "B"]
+
+# reverseIndex outside top/bottom margins
+size 5 5 1000
+send "A\u001b[2;1HB\u001b[3;1HC\u001b[2;3r\u001b[1;1H\u001bM"
+screen ["A", "B", "C"]
+
+# reverseIndex left/right margins
+size 5 5 1000
+send "ABC\u001b[2;1HDEF\u001b[3;1HGHI\u001b[?69h\u001b[2;3s\u001b[1;2H\u001bM"
+screen ["A", "DBC", "GEF", " HI"]
+
+# reverseIndex outside left/right margins
+size 5 5 1000
+send "ABC\u001b[2;1HDEF\u001b[3;1HGHI\u001b[?69h\u001b[2;3s\u001b[1;1H\u001bM"
+screen ["ABC", "DEF", "GHI"]
+
+# index
+size 5 2 1000
+send "\u001bDA"
+screen ["", "A"]
+
+# index from the bottom
+size 5 2 1000
+send "\u001b[5;1HA\u001b[1D\u001bDB"
+screen ["", "", "", "A", "B"]
+
+# index scrolling with hyperlink
+size 5 2 1000
+send "\u001b[5;1H\u001b]8;;http://example.com\u001b\\A\u001b]8;;\u001b\\\u001b[1D\u001bDB"
+screen ["", "", "", "A", "B"]
+linked false 3 0 true
+linked false 4 0 false
+
+# index outside of scrolling region
+size 5 2 1000
+row 0
+send "\u001b[2;5r\u001bD"
+row 1
+
+# index from the bottom outside of scroll region
+size 5 2 1000
+send "\u001b[1;2r\u001b[5;1HA\u001bDB"
+screen ["", "", "", "", "AB"]
+
+# index no scroll region, top of screen
+size 5 5 1000
+send "A\u001bDX"
+screen ["A", " X"]
+
+# index bottom of primary screen
+size 5 5 1000
+send "\u001b[5;1HA\u001bDX"
+screen ["", "", "", "A", " X"]
+
+# index bottom of primary screen background sgr
+size 5 5 1000
+send "\u001b[5;1HA\u001b[48;2;255;0;0m\u001bD"
+screen ["", "", "", "A"]
+
+# index inside scroll region
+size 5 5 1000
+send "\u001b[1;3rA\u001bDX"
+screen ["A", " X"]
+
+# index bottom of scroll region with hyperlinks
+size 5 5 1000
+send "\u001b[1;2rA\u001bD\r\u001b]8;;http://example.com\u001b\\B\u001b]8;;\u001b\\\u001bD\rC"
+screen ["B", "C"]
+linked false 0 0 true
+linked false 1 0 false
+
+# index bottom of scroll region clear hyperlinks
+size 5 5 0
+send "\u001b[2;3r\u001b[2;1H\u001b]8;;http://example.com\u001b\\A\u001b]8;;\u001b\\\u001bD\rB\u001bD\rC"
+screen ["", "B", "C"]
+
+# index bottom of scroll region with background SGR
+size 5 5 1000
+send "\u001b[1;3r\u001b[4;1HB\u001b[3;1HA\u001b[48;2;255;0;0m\u001bD"
+screen ["", "A", "", "B"]
+
+# index bottom of primary screen with scroll region
+size 5 5 1000
+send "\u001b[1;3r\u001b[3;1HA\u001b[5;1H\u001bD\u001bD\u001bDX"
+screen ["", "", "A", "", "X"]
+
+# index outside left/right margin
+size 5 10 1000
+send "\u001b[1;3r\u001b7\u001b[4;6s\u001b8\u001b[3;3HA\u001b[3;1H\u001bDX"
+screen ["", "", "X A"]
+
+# index inside left/right margin
+size 5 10 1000
+send "AAAAAA\r\nAAAAAA\r\nAAAAAA\u001b[?69h\u001b[1;3r\u001b[1;3s\u001b[3;1H\u001bD"
+row 2
+col 0
+screen ["AAAAAA", "AAAAAA", "   AAA"]
+
+# index bottom of scroll region no scrollback
+size 5 5 0
+send "\u001b[1;3r\u001b[4;1HB\u001b[3;1HA\u001bDX"
+screen ["", "A", " X", "B"]
+
+# index bottom of scroll region with top margin and background SGR
+size 5 5 1000
+send "1\r\n2\r\n3\r\n4\r\n5\u001b[2;4r\u001b[4;1H\u001b[48;2;255;0;0m\u001bD"
+screen ["1", "3", "4", "", "5"]
+row 3
+
+# cursorUp basic
+size 5 5 1000
+send "\u001b[3;1HA\u001b[10AX"
+screen [" X", "", "A"]
+
+# cursorUp below top scroll margin
+size 5 5 1000
+send "\u001b[2;4r\u001b[3;1HA\u001b[5AX"
+screen ["", " X", "A"]
+
+# cursorUp above top scroll margin
+size 5 5 1000
+send "\u001b[3;5r\u001b[3;1HA\u001b[2;1H\u001b[10AX"
+screen ["X", "", "A"]
+
+# cursorUp resets wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1A"
+pending false
+send "X"
+screen ["ABCDX"]
+
+# cursorLeft no wrap
+size 5 10 1000
+send "A\r\nB\u001b[10D"
+screen ["A", "B"]
+
+# cursorLeft stops at left margin
+size 5 5 1000
+send "\u001b[1;4H\u001b[100DX"
+screen ["  X"]
+
+# cursorLeft left of left margin
+size 5 5 1000
+send "\u001b[1;3H\u001b[100DX"
+screen ["X"]
+
+# backspace at left margin
+size 5 5 1000
+send "\u001b[1;3H\bX"
+screen ["  X"]
+
+# cursorLeft unsets pending wrap state
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1D"
+pending false
+send "X"
+screen ["ABCXE"]
+
+# cursorLeft unsets pending wrap state with longer jump
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[3D"
+pending false
+send "X"
+screen ["AXCDE"]
+
+# cursorLeft reverse wrap with pending wrap state
+size 5 5 1000
+send "\u001b[?7h\u001b[?45hABCDE"
+pending true
+send "\u001b[1D"
+pending false
+send "X"
+screen ["ABCDX"]
+
+# cursorLeft reverse wrap with pending wrap above top margin
+size 5 5 1000
+send "\u001b[?7h\u001b[?45h\u001b[?69h\u001b[1;2sAB\u001b7\u001b[2;5s\u001b[3;5r\u001b8"
+pending true
+send "\u001b[1D"
+pending false
+col 1
+row 0
+send "X"
+screen ["AX"]
+
+# cursorLeft reverse wrap extended with pending wrap state
+size 5 5 1000
+send "\u001b[?7h\u001b[?1045hABCDE"
+pending true
+send "\u001b[1D"
+pending false
+send "X"
+screen ["ABCDX"]
+
+# cursorLeft reverse wrap
+size 5 5 1000
+send "\u001b[?7h\u001b[?45hABCDE1\u001b[2DX"
+pending true
+screen ["ABCDX", "1"]
+
+# cursorLeft reverse wrap with no soft wrap
+size 5 5 1000
+send "\u001b[?7h\u001b[?45hABCDE\r\n1\u001b[2DX"
+screen ["ABCDE", "X"]
+
+# cursorLeft reverse wrap before left margin
+size 5 5 1000
+send "\u001b[?7h\u001b[?45h\u001b[3;0r\u001b[1DX"
+screen ["", "", "X"]
+
+# cursorLeft extended reverse wrap
+size 5 5 1000
+send "\u001b[?7h\u001b[?1045hABCDE\r\n1\u001b[2DX"
+screen ["ABCDX", "1"]
+
+# cursorLeft extended reverse wrap above top scroll region
+size 5 5 1000
+send "\u001b[?7h\u001b[?1045h\u001b[3;0r\u001b[2;1H\u001b[1000D"
+col 0
+row 0
+
+# cursorLeft reverse wrap on first row
+size 5 5 1000
+send "\u001b[?7h\u001b[?45h\u001b[3;0r\u001b[1;2H\u001b[1000D"
+col 0
+row 0
+
+# cursorDown basic
+size 5 5 1000
+send "A\u001b[10BX"
+screen ["A", "", "", "", " X"]
+
+# cursorDown above bottom scroll margin
+size 5 5 1000
+send "\u001b[1;3rA\u001b[10BX"
+screen ["A", "", " X"]
+
+# cursorDown below bottom scroll margin
+size 5 5 1000
+send "\u001b[1;3rA\u001b[4;1H\u001b[10BX"
+screen ["A", "", "", "", "X"]
+
+# cursorDown resets wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1B"
+pending false
+send "X"
+screen ["ABCDE", "    X"]
+
+# cursorRight resets wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1C"
+pending false
+send "X"
+screen ["ABCDX"]
+
+# cursorRight to the edge of screen
+size 5 5 1000
+send "\u001b[100CX"
+screen ["    X"]
+
+# cursorRight left of right margin
+size 5 5 1000
+send "\u001b[100CX"
+screen ["  X"]
+
+# cursorRight right of right margin
+size 5 5 1000
+send "\u001b[1;4H\u001b[100CX"
+screen ["    X"]
+
+# deleteLines colors with bg color
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[48;2;255;0;0m\u001b[1M"
+screen ["ABC", "GHI"]
+
+# deleteLines (legacy)
+size 80 80 1000
+send "A\r\nB\r\nC\r\nD\u001b[2A\u001b[1ME\r\n"
+col 0
+row 2
+screen ["A", "E", "D"]
+
+# deleteLines with scroll region
+size 80 80 1000
+send "A\r\nB\r\nC\r\nD\u001b[1;3r\u001b[1;1H\u001b[1ME\r\n"
+screen ["E", "C", "", "D"]
+
+# deleteLines with scroll region, large count
+size 80 80 1000
+send "A\r\nB\r\nC\r\nD\u001b[1;3r\u001b[1;1H\u001b[5ME\r\n"
+screen ["E", "", "", "D"]
+
+# deleteLines with scroll region, cursor outside of region
+size 80 80 1000
+send "A\r\nB\r\nC\r\nD\u001b[1;3r\u001b[4;1H\u001b[1M"
+screen ["A", "B", "C", "D"]
+
+# deleteLines resets pending wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1M"
+pending false
+send "B"
+screen ["B"]
+
+# deleteLines resets wrap
+size 3 3 1000
+send "1\r\nABCDEF\u001b[1;2r\u001b[1;1H\u001b[1MX"
+screen ["XBC", "", "DEF"]
+
+# deleteLines left/right scroll region
+size 10 10 1000
+send "ABC123\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[2;2H\u001b[1M"
+screen ["ABC123", "DHI756", "G   89"]
+
+# deleteLines left/right scroll region from top
+size 10 10 1000
+send "ABC123\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[1;2H\u001b[1M"
+screen ["AEF423", "DHI756", "G   89"]
+
+# deleteLines left/right scroll region high count
+size 10 10 1000
+send "ABC123\r\nDEF456\r\nGHI789\u001b7\u001b[2;4s\u001b8\u001b[2;2H\u001b[100M"
+screen ["ABC123", "D   56", "G   89"]
+
+# deleteLines wide character spacer head
+size 3 5 1000
+send "AAAAABBBB\ud83d\ude00CCC\u001b[1;1H\u001b[1M"
+joined ["BBBB", "\ud83d\ude00CCC"]
+joined ["BBBB\ud83d\ude00CCC"]
+
+# deleteLines wide character spacer head left scroll margin
+size 3 5 1000
+send "AAAAABBBB\ud83d\ude00CCC\u001b[1;3H\u001b[1M"
+joined ["AABB", "BBCCC", "\ud83d\ude00"]
+joined ["AABB BBCCC\ud83d\ude00"]
+
+# deleteLines wide character spacer head right scroll margin
+size 3 5 1000
+send "AAAAABBBB\ud83d\ude00CCC\u001b[1;1H\u001b[1M"
+joined ["BBBBA", "\ud83d\ude00CC", "    C"]
+joined ["BBBBA\ud83d\ude00CC     C"]
+
+# deleteLines wide character spacer head left and right scroll margin
+size 3 5 1000
+send "AAAAABBBB\ud83d\ude00CCC\u001b7\u001b[3;4s\u001b8\u001b[1;3H\u001b[1M"
+joined ["AABBA", "BBCC", "\ud83d\ude00  C"]
+joined ["AABBABBCC\ud83d\ude00  C"]
+
+# deleteLines wide character spacer head left (< 2) and right scroll margin
+size 3 5 1000
+send "AAAAABBBB\ud83d\ude00CCC\u001b7\u001b[2;4s\u001b8\u001b[1;2H\u001b[1M"
+joined ["ABBBA", "B CC", "    C"]
+joined ["ABBBAB CC     C"]
+
+# deleteLines wide characters split by left/right scroll region boundaries
+size 2 5 1000
+send "AAAAA\r\n\ud83d\ude00B\ud83d\ude00\u001b7\u001b[2;4s\u001b8\u001b[1;2H\u001b[1M"
+screen ["A B A"]
+
+# default style is empty
+size 5 5 1000
+send "A"
+char true 0 0 "A"
+
+# bold style
+size 5 5 1000
+send "\u001b[1mA"
+char true 0 0 "A"
+
+# garbage collect overwritten
+size 5 5 1000
+send "\u001b[1mA\u001b[1;1H\u001b[mB"
+char true 0 0 "B"
+
+# do not garbage collect old styles in use
+size 5 5 1000
+send "\u001b[1mA\u001b[mB"
+char true 0 1 "B"
+
+# DECALN
+size 2 2 1000
+send "A\r\nB\u001b#8"
+row 0
+col 0
+screen ["EE", "EE"]
+
+# decaln reset margins
+size 3 3 1000
+send "\u001b[?6h\u001b[2;3r\u001b#8\u001b[1T"
+screen ["", "EEE", "EEE"]
+
+# decaln preserves color
+size 3 3 1000
+send "\u001b[48;2;255;0;0m\u001b[?6h\u001b[2;3r\u001b#8\u001b[1T"
+screen ["", "EEE", "EEE"]
+back false 0 0 [255, 0, 0]
+
+# DECALN resets graphemes with protected mode
+size 3 3 1000
+send "\u001bV\u001b[?2027h\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u001b#8"
+row 0
+col 0
+screen ["EEE", "EEE", "EEE"]
+
+# insertBlanks
+size 2 5 1000
+send "ABC\u001b[1;1H\u001b[2@"
+screen ["  ABC"]
+
+# insertBlanks pushes off end
+size 2 3 1000
+send "ABC\u001b[1;1H\u001b[2@"
+screen ["  A"]
+
+# insertBlanks more than size
+size 2 3 1000
+send "ABC\u001b[1;1H\u001b[5@"
+screen []
+
+# insertBlanks no scroll region, fits
+size 10 10 1000
+send "ABC\u001b[1;1H\u001b[2@"
+screen ["  ABC"]
+
+# insertBlanks preserves background sgr
+size 10 10 1000
+send "ABC\u001b[1;1H\u001b[48;2;255;0;0m\u001b[2@"
+screen ["  ABC"]
+back false 0 0 [255, 0, 0]
+
+# insertBlanks shift off screen
+size 10 5 1000
+send "  ABC\u001b[1;3H\u001b[2@X"
+screen ["  X A"]
+
+# insertBlanks split multi-cell character
+size 10 5 1000
+send "123\u6a4b\u001b[1;1H\u001b[1@"
+screen [" 123"]
+
+# insertBlanks inside left/right scroll region
+size 10 10 1000
+send "\u001b7\u001b[3;5s\u001b8\u001b[1;3HABC\u001b[1;3H\u001b[2@X"
+screen ["  X A"]
+
+# insertBlanks outside left/right scroll region
+size 10 6 1000
+send "\u001b[1;4HABC\u001b7\u001b[3;5s\u001b8"
+pending true
+send "\u001b[2@"
+pending false
+send "X"
+screen ["   ABX"]
+
+# insertBlanks left/right scroll region large count
+size 10 10 1000
+send "\u001b[?6h\u001b[?69h\u001b[3;5s\u001b[1;1H\u001b[140@X"
+screen ["  X"]
+
+# insertBlanks deleting graphemes
+size 5 5 1000
+send "\u001b[?2027hABC\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u001b[1;1H\u001b[4@"
+screen ["    A"]
+
+# insertBlanks shift graphemes
+size 5 5 1000
+send "\u001b[?2027hA\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u001b[1;1H\u001b[1@"
+screen [" A\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"]
+
+# insertBlanks split multi-cell character from tail
+size 10 5 1000
+send "\u6a4b123\u001b[1;2H\u001b[1@"
+screen ["   12"]
+
+# insertBlanks shifts hyperlinks
+size 2 10 1000
+send "\u001b]8;;http://example.com\u001b\\ABC\u001b[1;1H\u001b[2@"
+screen ["  ABC"]
+
+# insertBlanks pushes hyperlink off end completely
+size 2 3 1000
+send "\u001b]8;;http://example.com\u001b\\ABC\u001b[1;1H\u001b[3@"
+screen []
+
+# insertBlanks wide char straddling right margin
+size 5 10 1000
+send "\u001b[1;1HABCD\u6a4b\u001b[1;3H\u001b[1@"
+screen ["AB CD"]
+
+# insertBlanks wide char spacer_tail orphaned beyond right margin
+size 5 10 1000
+send "\u4e2d\u4e2d\u4e2d\u4e2d\u4e2d\u001b[?69h\u001b[1;9sa\u001b[8@"
+screen ["a"]
+
+# insert mode with space
+size 2 10 1000
+send "hello\u001b[1;2H\u001b[4hX"
+screen ["hXello"]
+
+# insert mode doesn't wrap pushed characters
+size 2 5 1000
+send "hello\u001b[1;2H\u001b[4hX"
+screen ["hXell"]
+
+# insert mode does nothing at the end of the line
+size 2 5 1000
+send "hello\u001b[4hX"
+screen ["hello", "X"]
+
+# insert mode with wide characters
+size 2 5 1000
+send "hello\u001b[1;2H\u001b[4h\ud83d\ude00"
+screen ["h\ud83d\ude00el"]
+
+# insert mode with wide characters at end
+size 2 5 1000
+send "well\u001b[4h\ud83d\ude00"
+screen ["well", "\ud83d\ude00"]
+
+# insert mode pushing off wide character
+size 2 5 1000
+send "123\ud83d\ude00\u001b[4h\u001b[1;1HX"
+screen ["X123"]
+
+# deleteChars
+size 5 5 1000
+send "ABCDE\u001b[1;2H\u001b[2P"
+screen ["ADE"]
+
+# deleteChars more than half
+size 5 5 1000
+send "ABCDE\u001b[1;2H\u001b[3P"
+screen ["AE"]
+
+# deleteChars more than line width
+size 5 5 1000
+send "ABCDE\u001b[1;2H\u001b[10P"
+screen ["A"]
+
+# deleteChars should shift left
+size 5 5 1000
+send "ABCDE\u001b[1;2H\u001b[1P"
+screen ["ACDE"]
+
+# deleteChars resets pending wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1P"
+pending false
+send "X"
+screen ["ABCDX"]
+
+# deleteChars resets wrap
+size 5 5 1000
+send "ABCDE123"
+wraps false 0 true
+send "\u001b[1;1H\u001b[1P"
+wraps false 0 false
+send "X"
+screen ["XCDE", "123"]
+
+# deleteChars simple operation
+size 10 10 1000
+send "ABC123\u001b[1;3H\u001b[2P"
+screen ["AB23"]
+
+# deleteChars outside scroll region
+size 10 6 1000
+send "ABC123\u001b7\u001b[3;5s\u001b8"
+pending true
+send "\u001b[2P"
+pending true
+screen ["ABC123"]
+
+# deleteChars inside scroll region
+size 10 6 1000
+send "ABC123\u001b7\u001b[3;5s\u001b8\u001b[1;4H\u001b[1P"
+screen ["ABC2 3"]
+
+# deleteChars split wide character from spacer tail
+size 10 6 1000
+send "A\u6a4b123\u001b[1;3H\u001b[1P"
+screen ["A 123"]
+
+# deleteChars split wide character from wide
+size 10 6 1000
+send "\u6a4b123\u001b[1;1H\u001b[1P"
+char true 0 0 " "
+width true 0 0 "narrow"
+char true 0 1 "1"
+width true 0 1 "narrow"
+
+# deleteChars split wide character from end
+size 10 6 1000
+send "A\u6a4b123\u001b[1;1H\u001b[1P"
+char true 0 0 "\u6a4b"
+width true 0 0 "wide"
+char true 0 1 " "
+width true 0 1 "spacer_tail"
+
+# deleteChars with a spacer head at the end
+size 10 5 1000
+send "0123\u6a4b123"
+width true 0 4 "spacer_head"
+wraps true 0 true
+send "\u001b[1;1H\u001b[1P"
+char true 0 3 " "
+width true 0 3 "narrow"
+
+# deleteChars wide char boundary conditions
+size 1 8 1000
+send "\ud83d\ude00a\ud83d\ude00b\ud83d\ude00"
+screen ["\ud83d\ude00a\ud83d\ude00b\ud83d\ude00"]
+send "\u001b[1;2H\u001b[3P"
+screen ["  b\ud83d\ude00"]
+
+# deleteChars wide char wrap boundary conditions
+size 3 8 1000
+send ".......\ud83d\ude00abcde\ud83d\ude00......"
+screen [".......", "\ud83d\ude00abcde", "\ud83d\ude00......"]
+joined [".......\ud83d\ude00abcde\ud83d\ude00......"]
+send "\u001b[2;2H\u001b[3P"
+screen [".......", " cde", "\ud83d\ude00......"]
+joined [".......  cde", "\ud83d\ude00......"]
+
+# deleteChars wide char across right margin
+size 3 8 1000
+send "123456\u6a4b\u001b[?69h\u001b[2;7s"
+screen ["123456\u6a4b"]
+send "\u001b[1;2H\u001b[1P"
+screen ["13456"]
+
+# insertColumns
+size 3 8 1000
+send "abcdefg\r\nABCDEFG\r\nzyxwvut\u001b[2;2H\u001b[2'}"
+col 1
+row 1
+screen ["a  bcdef", "A  BCDEF", "z  yxwvu"]
+
+# insertColumns with margins
+size 4 8 1000
+send "abcdefg\r\nABCDEFG\r\nzyxwvut\r\nZYXWVUT\u001b[?69h\u001b[2;5s\u001b[2;3r\u001b[2;3H\u001b[1'}"
+screen ["abcdefg", "AB CDFG", "zy xwut", "ZYXWVUT"]
+
+# insertColumns outside scrolling region
+size 4 8 1000
+send "abcdefg\r\nABCDEFG\u001b[?69h\u001b[2;5s\u001b[1;1H\u001b[10'}\u001b[3;4r\u001b[1;3H\u001b[10'}"
+screen ["abcdefg", "ABCDEFG"]
+
+# deleteColumns
+size 3 8 1000
+send "abcdefg\r\nABCDEFG\r\nzyxwvut\u001b[2;2H\u001b[2'~"
+col 1
+row 1
+screen ["adefg", "ADEFG", "zwvut"]
+
+# deleteColumns with margins
+size 4 8 1000
+send "abcdefg\r\nABCDEFG\r\nzyxwvut\r\nZYXWVUT\u001b[?69h\u001b[2;5s\u001b[2;3r\u001b[2;3H\u001b[99'~"
+screen ["abcdefg", "AB   FG", "zy   ut", "ZYXWVUT"]
+
+# backIndex moves cursor left
+size 3 8 1000
+send "\u001b[2;5H\u001b6"
+col 3
+row 1
+send "\u001b[?69h\u001b[3;5s\u001b[1;2H\u001b6"
+col 0
+send "\u001b6"
+col 0
+
+# backIndex scrolls at left margin
+size 5 8 1000
+send " abcde\r\n fghij\r\n klmno\r\n pqrst\r\n uvwxy\u001b[?69h\u001b[3;5s\u001b[2;4r\u001b[3;3H\u001b6"
+col 2
+row 2
+screen [" abcde", " f ghj", " k lmo", " p qrt", " uvwxy"]
+
+# forwardIndex moves cursor right
+size 3 8 1000
+send "\u001b[2;5H\u001b9"
+col 5
+row 1
+send "\u001b[?69h\u001b[3;5s\u001b[1;7H\u001b9"
+col 7
+send "\u001b9"
+col 7
+
+# forwardIndex scrolls at right margin
+size 5 8 1000
+send " abcde\r\n fghij\r\n klmno\r\n pqrst\r\n uvwxy\u001b[?69h\u001b[3;5s\u001b[2;4r\u001b[3;5H\u001b9"
+col 4
+row 2
+screen [" abcde", " fhi j", " kmn o", " prs t", " uvwxy"]
+
+# forwardIndex scrolls whole screen at right edge
+size 2 4 1000
+send "abcd"
+pending true
+send "\u001b9"
+pending false
+col 3
+screen ["bcd"]
+
+# saveCursor position
+size 5 10 1000
+send "\u001b[1;5HA\u001b7\u001b[1;1HB\u001b8X"
+screen ["B   AX"]
+
+# saveCursor pending wrap state
+size 5 5 1000
+send "\u001b[1;5HA\u001b7\u001b[1;1HB\u001b8X"
+screen ["B   A", "X"]
+
+# saveCursor origin mode
+size 5 10 1000
+send "\u001b[?6h\u001b7\u001b[?69h\u001b[3;5s\u001b[2;4r\u001b8X"
+screen ["X"]
+
+# saveCursor resize
+size 5 10 1000
+send "\u001b[1;10H\u001b7"
+resize 5 5
+send "\u001b8X"
+screen ["    X"]
+
+# eraseLine simple erase right
+size 5 5 1000
+send "ABCDE\u001b[1;3H\u001b[0K"
+screen ["AB"]
+
+# eraseLine resets pending wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[0K"
+pending false
+send "B"
+screen ["ABCDB"]
+
+# eraseLine resets wrap
+size 5 5 1000
+send "ABCDE123"
+wraps false 0 true
+send "\u001b[1;1H\u001b[0K"
+wraps false 0 false
+send "X"
+screen ["X", "123"]
+
+# eraseLine right preserves background sgr
+size 5 5 1000
+send "ABCDE\u001b[1;2H\u001b[48;2;255;0;0m\u001b[0K"
+screen ["A"]
+
+# eraseLine right wide character
+size 5 10 1000
+send "AB\u6a4bDE\u001b[1;4H\u001b[0K"
+screen ["AB"]
+
+# eraseLine right protected attributes respected with iso
+size 5 5 1000
+send "\u001bVABC\u001b[1;1H\u001b[0K"
+screen ["ABC"]
+
+# eraseLine right protected attributes ignored with dec most recent
+size 5 5 1000
+send "\u001bVABC\u001b[1\"q\u001bW\u001b[1;2H\u001b[0K"
+screen ["A"]
+
+# eraseLine right protected attributes ignored with dec set
+size 5 5 1000
+send "\u001b[1\"qABC\u001b[1;2H\u001b[0K"
+screen ["A"]
+
+# eraseLine right protected requested
+size 5 10 1000
+send "12345678\u001b[6G\u001b[1\"qX\u001b[4G\u001b[?0K"
+screen ["123  X"]
+
+# eraseLine simple erase left
+size 5 5 1000
+send "ABCDE\u001b[1;3H\u001b[1K"
+screen ["   DE"]
+
+# eraseLine left resets wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[1K"
+pending false
+send "B"
+screen ["    B"]
+
+# eraseLine left preserves background sgr
+size 5 5 1000
+send "ABCDE\u001b[1;2H\u001b[48;2;255;0;0m\u001b[1K"
+screen ["  CDE"]
+
+# eraseLine left wide character
+size 5 10 1000
+send "AB\u6a4bDE\u001b[1;3H\u001b[1K"
+screen ["    DE"]
+
+# eraseLine left protected attributes respected with iso
+size 5 5 1000
+send "\u001bVABC\u001b[1;1H\u001b[1K"
+screen ["ABC"]
+
+# eraseLine left protected attributes ignored with dec most recent
+size 5 5 1000
+send "\u001bVABC\u001b[1\"q\u001bW\u001b[1;2H\u001b[1K"
+screen ["  C"]
+
+# eraseLine left protected attributes ignored with dec set
+size 5 5 1000
+send "\u001b[1\"qABC\u001b[1;2H\u001b[1K"
+screen ["  C"]
+
+# eraseLine left protected requested
+size 5 10 1000
+send "123456789\u001b[6G\u001b[1\"qX\u001b[8G\u001b[?1K"
+screen ["     X  9"]
+
+# eraseLine complete preserves background sgr
+size 5 5 1000
+send "ABCDE\u001b[1;2H\u001b[48;2;255;0;0m\u001b[2K"
+screen []
+
+# eraseLine complete resets wrap
+size 5 5 1000
+send "ABCDE123"
+wraps false 0 true
+send "\u001b[1;1H\u001b[2K"
+wraps false 0 false
+send "X"
+resize 5 10
+screen ["X", "123"]
+
+# eraseLine complete protected attributes respected with iso
+size 5 5 1000
+send "\u001bVABC\u001b[1;1H\u001b[2K"
+screen ["ABC"]
+
+# eraseLine complete protected attributes ignored with dec most recent
+size 5 5 1000
+send "\u001bVABC\u001b[1\"q\u001bW\u001b[1;2H\u001b[2K"
+screen []
+
+# eraseLine complete protected attributes ignored with dec set
+size 5 5 1000
+send "\u001b[1\"qABC\u001b[1;2H\u001b[2K"
+screen []
+
+# eraseLine complete protected requested
+size 5 10 1000
+send "123456789\u001b[6G\u001b[1\"qX\u001b[8G\u001b[?2K"
+screen ["     X"]
+
+# tabClear single
+size 5 30 1000
+send "\t\u001b[g\u001b[1;1H\t"
+col 16
+
+# tabClear all
+size 5 30 1000
+send "\u001b[3g\u001b[1;1H\t"
+col 29
+
+# printRepeat simple
+size 5 5 1000
+send "A\u001b[1b"
+screen ["AA"]
+
+# printRepeat wrap
+size 5 5 1000
+send "    A\u001b[1b"
+screen ["    A", "A"]
+
+# printRepeat no previous character
+size 5 5 1000
+send "\u001b[1b"
+screen []
+
+# eraseDisplay simple erase below
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[0J"
+screen ["ABC", "D"]
+
+# eraseDisplay erase below preserves SGR bg
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[48;2;255;0;0m\u001b[0J"
+screen ["ABC", "D"]
+
+# eraseDisplay below split multi-cell
+size 5 5 1000
+send "AB\u6a4bC\r\nDE\u6a4bF\r\nGH\u6a4bI\u001b[2;4H\u001b[0J"
+screen ["AB\u6a4bC", "DE"]
+
+# eraseDisplay below protected attributes respected with iso
+size 5 5 1000
+send "\u001bVABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[0J"
+screen ["ABC", "DEF", "GHI"]
+
+# eraseDisplay below protected attributes ignored with dec most recent
+size 5 5 1000
+send "\u001bVABC\r\nDEF\r\nGHI\u001b[1\"q\u001bW\u001b[2;2H\u001b[0J"
+screen ["ABC", "D"]
+
+# eraseDisplay below protected attributes ignored with dec set
+size 5 5 1000
+send "\u001b[1\"qABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[0J"
+screen ["ABC", "D"]
+
+# eraseDisplay below protected attributes respected with force
+size 5 5 1000
+send "\u001b[1\"qABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[?0J"
+screen ["ABC", "DEF", "GHI"]
+
+# eraseDisplay simple erase above
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[1J"
+screen ["", "  F", "GHI"]
+
+# eraseDisplay erase above preserves SGR bg
+size 5 5 1000
+send "ABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[48;2;255;0;0m\u001b[1J"
+screen ["", "  F", "GHI"]
+
+# eraseDisplay above split multi-cell
+size 5 5 1000
+send "AB\u6a4bC\r\nDE\u6a4bF\r\nGH\u6a4bI\u001b[2;3H\u001b[1J"
+screen ["", "    F", "GH\u6a4bI"]
+
+# eraseDisplay above protected attributes respected with iso
+size 5 5 1000
+send "\u001bVABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[1J"
+screen ["ABC", "DEF", "GHI"]
+
+# eraseDisplay above protected attributes ignored with dec most recent
+size 5 5 1000
+send "\u001bVABC\r\nDEF\r\nGHI\u001b[1\"q\u001bW\u001b[2;2H\u001b[1J"
+screen ["", "  F", "GHI"]
+
+# eraseDisplay above protected attributes ignored with dec set
+size 5 5 1000
+send "\u001b[1\"qABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[1J"
+screen ["", "  F", "GHI"]
+
+# eraseDisplay above protected attributes respected with force
+size 5 5 1000
+send "\u001b[1\"qABC\r\nDEF\r\nGHI\u001b[2;2H\u001b[?1J"
+screen ["ABC", "DEF", "GHI"]
+
+# eraseDisplay protected complete
+size 5 10 1000
+send "A\r\n123456789\u001b[6G\u001b[1\"qX\u001b[4G\u001b[?2J"
+screen ["", "     X"]
+
+# eraseDisplay protected below
+size 5 10 1000
+send "A\r\n123456789\u001b[6G\u001b[1\"qX\u001b[4G\u001b[?0J"
+screen ["A", "123  X"]
+
+# eraseDisplay protected above
+size 3 10 1000
+send "A\r\n123456789\u001b[6G\u001b[1\"qX\u001b[8G\u001b[?1J"
+screen ["", "     X  9"]
+
+# fullReset origin mode
+size 10 10 1000
+send "\u001b[3;5H\u001b[?6h\u001bc"
+row 0
+col 0
+
+# softReset keeps the cursor and screen
+size 10 10 1000
+send "hello\u001b[6;5H\u001b[!p"
+col 4
+row 5
+screen ["hello"]
+
+# softReset ends ISO protection for erase
+size 10 10 1000
+send "\u001bVA\u001bW\u001b[!p\u001b[2J"
+screen []
+
+# resize reflow doesn't join a prompt onto the row above
+size 5 12 1000
+send "0123456789abcdef\r\u001b[K\" ++ \"\u001b]133;A;redraw=0\u0007$ \u001b]133;B\u0007ls"
+resize 5 20
+screen ["0123456789ab", "$ ls"]
+
+# OSC133P at x=0 keeps a wrapped prompt's wrap
+size 5 12 1000
+send "\u001b]133;A;redraw=0\u00070123456789abcdef\" ++ \"\r\u001b]133;P;k=i\u0007cdef"
+resize 5 20
+screen ["0123456789abcdef"]
+
+# resize with reflow and saved cursor
+size 3 2 1000
+send "1A2B\u001b[2;2H"
+screen ["1A", "2B"]
+send "\u001b7"
+resize 3 5
+send "\u001b8"
+screen ["1A2B"]
+
+# resize with reflow and saved cursor pending wrap
+size 3 2 1000
+send "1A2B"
+screen ["1A", "2B"]
+send "\u001b7"
+resize 3 5
+send "\u001b8"
+screen ["1A2B"]
+send "X"
+screen ["1A2BX"]
+
+# saved cursor survives repeated widening
+size 5 4 1000
+send "abc\r\nAAA|\u001b7"
+resize 5 5
+resize 5 6
+send "\u001b8X"
+screen ["abc", "AAA|X"]
+
+# mode 47 alt screen plain
+size 5 5 1000
+send "1A\u001b[?47h"
+screen []
+send "2B"
+screen ["  2B"]
+send "\u001b[?47l"
+screen ["1A"]
+send "\u001b[?47h"
+screen ["  2B"]
+
+# mode 1047 alt screen plain
+size 5 5 1000
+send "1A\u001b[?1047h"
+screen []
+send "2B"
+screen ["  2B"]
+send "\u001b[?1047l"
+screen ["1A"]
+send "\u001b[?1047h"
+screen []
+
+# mode 1049 alt screen plain
+size 5 5 1000
+send "1A\u001b[?1049h"
+screen []
+send "2B"
+screen ["  2B"]
+send "\u001b[?1049l"
+screen ["1A"]
+send "C"
+screen ["1AC"]
+send "\u001b[?1049h"
+screen []
+
+# mode 1049 enter resets pending wrap
+size 5 5 1000
+send "ABCDE"
+pending true
+send "\u001b[?1049h"
+pending false
+send "\u001b[?1049l"
+pending true
+
+# mode 1049 erases again when already on the alt screen
+size 5 5 1000
+send "\u001b[?1049hABC\u001b[?1049h"
+screen []
+
+# insertLines preserves wrap of rows shifted together
+size 4 3 1000
+send "ABCDE\u001b[1;3r\u001b[1;1H\u001b[1L"
+joined ["", "ABCDE"]
+
+# deleteLines preserves wrap of rows shifted together
+size 4 3 1000
+send "1\r\nABCDE\u001b[1;3r\u001b[1;1H\u001b[1M"
+joined ["ABCDE"]
