@@ -79,10 +79,10 @@ fn check(r: i32) -> io::Result<i32> {
 
 pub fn spawn(c: Command, size: Window) -> io::Result<Child> {
     let (mut ours, mut theirs) = (-1, -1);
-    let size = winsize(size);
+    let mut size = winsize(size);
     // SAFETY: plain system calls on our own variables and on descriptors nobody else has.
     let (ours, theirs) = unsafe {
-        check(libc::openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null(), &size))?;
+        check(libc::openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null_mut(), &mut size))?;
         let fds = (File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs));
         for fd in [ours, theirs] {
             check(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC))?;
@@ -114,9 +114,30 @@ pub fn spawn(c: Command, size: Window) -> io::Result<Child> {
         });
     }
     let child = cmd.spawn().map_err(|e| io::Error::new(e.kind(), format!("cannot run {}: {e}", c.program)))?;
-    // SAFETY: the child has not been waited for, so the number is still its own.
-    let pidfd = unsafe { OwnedFd::from_raw_fd(check(libc::syscall(libc::SYS_pidfd_open, child.id(), 0) as i32)?) };
+    let pidfd = watch(child.id())?;
     Ok(Child { child, file: ours, pidfd })
+}
+
+#[cfg(target_os = "linux")]
+fn watch(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: the child has not been waited for, so the number is still its own.
+    unsafe { Ok(OwnedFd::from_raw_fd(check(libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32)?)) }
+}
+
+/// Elsewhere a thread waits, and then closes the other end of a pipe.
+#[cfg(not(target_os = "linux"))]
+fn watch(pid: u32) -> io::Result<OwnedFd> {
+    let (ours, theirs) = io::pipe()?;
+    std::thread::Builder::new().name("child".into()).stack_size(64 << 10).spawn(move || {
+        // SAFETY: writes to our own variable. WNOWAIT leaves the child for `try_wait`.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            while libc::waitid(libc::P_PID, pid as _, &mut info, libc::WEXITED | libc::WNOWAIT) != 0
+                && io::Error::last_os_error().kind() == ErrorKind::Interrupted {}
+        }
+        drop(theirs);
+    })?;
+    Ok(ours.into())
 }
 
 impl Drop for Child {
