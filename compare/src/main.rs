@@ -230,7 +230,7 @@ fn random(seed: u64) {
     let wide = seed % 2 == 0;
     let (la, lb) = (Log::default(), Log::default());
     let config = TheirConfig { scrolling_history: history, kitty_keyboard: true, ..Default::default() };
-    let mut t: Pair = (Term::new(Config { history, graphemes: false, sixel: false }, Size { cols, lines }, la.clone()), TheirTerm::new(config, &TermSize::new(cols, lines), lb.clone()));
+    let mut t: Pair = (Term::new(Config { history, commands: 0, graphemes: false, ..Config::default() }, Size { cols, lines }, la.clone()), TheirTerm::new(config, &TermSize::new(cols, lines), lb.clone()));
     let mut pa = Parser::new();
     let mut pb: Processor = Processor::new();
     for step in 0..60 {
@@ -367,7 +367,7 @@ fn speed(files: &[String]) {
             mb / best
         };
         for history in [10_000, 100_000] {
-            let mut a = Term::new(Config { history, graphemes: false, sixel: false }, Size { cols: size.0, lines: size.1 }, ());
+            let mut a = Term::new(Config { history, commands: 0, graphemes: false, ..Config::default() }, Size { cols: size.0, lines: size.1 }, ());
             let mut p = Parser::new();
             let ours = time(&mut || data.chunks(4095).for_each(|c| p.advance(&mut a, c)));
             let config = TheirConfig { scrolling_history: history, ..Default::default() };

@@ -650,6 +650,7 @@ fn run_osc<L: Listener>(term: &mut Term<L>, osc: &[u8], end: &'static str) {
                 }
             }
         }
+        (b"133", Some([kind, ..])) => term.shell_mark(*kind),
         (b"50", Some(rest)) => {
             let shape = match rest {
                 b"CursorShape=0" => Shape::Block,

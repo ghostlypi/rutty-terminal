@@ -73,6 +73,16 @@ pub struct Child {
     pidfd: OwnedFd,
 }
 
+/// Whether the program that the terminal was started with is the one being typed to, rather than
+/// one that it runs. If it is a shell, Enter starts a command.
+pub fn at_shell(pty: &File) -> bool {
+    // SAFETY: only ask.
+    unsafe {
+        let front = libc::tcgetpgrp(pty.as_raw_fd());
+        front > 0 && front == libc::tcgetsid(pty.as_raw_fd())
+    }
+}
+
 fn check(r: i32) -> io::Result<i32> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }

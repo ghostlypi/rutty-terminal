@@ -8,6 +8,7 @@ description = "rutty's terminal emulator: parser, screen, history, selection and
 [dependencies]
 base64 = "0.22"
 libc = "0.2"
+lz4_flex = { version = "1", default-features = false, features = ["std"] }
 memchr = "2"
 polling = "3"
 unicode-segmentation = "1"

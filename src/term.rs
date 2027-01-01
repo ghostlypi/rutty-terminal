@@ -1,6 +1,7 @@
 //! The state of a terminal, and what each control sequence does to it.
 use crate::cell::{Cell, Color, LEADING, SPACER, Style, Tables, WIDE, WIDTH, attr};
 use crate::grid::Grid;
+use crate::history::Keep;
 use crate::select::Selection;
 use std::ops::{BitOr, BitOrAssign, Range};
 use unicode_segmentation::UnicodeSegmentation;
@@ -115,6 +116,9 @@ pub struct Size {
 pub struct Config {
     /// Lines to keep that scrolled away.
     pub history: usize,
+    /// And all of the output of this many commands, however long, up to `memory` bytes.
+    pub commands: usize,
+    pub memory: usize,
     /// Whether `Modes::GRAPHEMES` is on until a program says otherwise.
     pub graphemes: bool,
     /// Whoever reads for us shows Sixel images, so say that they work.
@@ -123,7 +127,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { history: 10_000, graphemes: true, sixel: false }
+        Config { history: 10_000, commands: 5, memory: 256 << 20, graphemes: true, sixel: false }
     }
 }
 
@@ -165,14 +169,15 @@ struct Side {
 }
 
 impl Side {
-    fn new(size: Size, history: usize) -> Side {
-        Side { grid: Grid::new(size.lines, size.cols, history), cursor: Cursor::default(), saved: Cursor::default(), keys: vec![] }
+    fn new(size: Size, keep: Keep) -> Side {
+        Side { grid: Grid::new(size.lines, size.cols, keep), cursor: Cursor::default(), saved: Cursor::default(), keys: vec![] }
     }
 }
 
 pub const COLORS: usize = 269;
 const CURSOR_COLOR: usize = 258;
 const STACK: usize = 4096;
+const NOTHING: Keep = Keep { lines: 0, commands: 0, bytes: 0 };
 
 pub struct Term<L> {
     listener: L,
@@ -198,6 +203,10 @@ pub struct Term<L> {
     pub(crate) sixel: bool,
     /// The last character printed, for repeating.
     last: Option<char>,
+    /// The line that the shell's prompt starts on, until it scrolls away.
+    prompt: Option<usize>,
+    /// The shell says where commands start.
+    marks: bool,
 }
 
 #[inline]
@@ -210,8 +219,10 @@ impl<L: Listener> Term<L> {
         let size = Size { cols: columns(size.cols), lines: size.lines.max(1) };
         Term {
             listener,
-            side: Side::new(size, config.history),
-            other: Side::new(size, 0),
+            side: Side::new(size, Keep { lines: config.history, commands: config.commands, bytes: config.memory }),
+            other: Side::new(size, NOTHING),
+            prompt: None,
+            marks: false,
             tables: Tables::default(),
             pen: 0,
             blank: Cell(0),
@@ -242,6 +253,10 @@ impl<L: Listener> Term<L> {
     }
     pub fn history(&self) -> usize {
         self.side.grid.history.len()
+    }
+    /// Lines that may still arrive before what is on display is forgotten, at least.
+    pub fn room(&self) -> usize {
+        self.side.grid.room()
     }
     /// Lines scrolled back.
     pub fn offset(&self) -> usize {
@@ -360,10 +375,37 @@ impl<L: Listener> Term<L> {
             (old..cols).for_each(|c| self.tabs[c] = c % 8 == 0);
         }
         self.region = 0..lines;
+        self.prompt = None;
         self.changed = true;
     }
 
+    /// The user entered a command at the shell. Needed for shells that do not say so themselves.
+    pub fn entered(&mut self) {
+        if !self.marks {
+            self.start(self.side.cursor.line);
+        }
+    }
+
+    fn start(&mut self, line: usize) {
+        if !self.modes.contains(Modes::ALT_SCREEN) {
+            self.side.grid.row_mut(line).start = true;
+        }
+    }
+
     // Everything below is called by the parser.
+
+    /// OSC 133, with which a shell says what is what: A before the prompt, C before the output.
+    pub(crate) fn shell_mark(&mut self, kind: u8) {
+        match kind {
+            b'A' => (self.prompt, self.marks) = (Some(self.side.cursor.line), true),
+            b'C' => {
+                self.marks = true;
+                let line = self.prompt.take().unwrap_or(self.side.cursor.line);
+                self.start(line);
+            }
+            _ => {}
+        }
+    }
 
     pub(crate) fn send(&self, e: Event) {
         self.listener.event(e);
@@ -705,6 +747,7 @@ impl<L: Listener> Term<L> {
         if let Some(s) = self.selection.take() {
             self.selection = s.scrolled(&region, n as i32, self.cols(), self.lines());
         }
+        self.prompt = self.prompt.map(|l| if region.contains(&l) { l.saturating_sub(n).max(region.start) } else { l });
         self.side.grid.scroll_up(region, n, self.blank);
         self.changed = true;
     }
@@ -1122,9 +1165,10 @@ impl<L: Listener> Term<L> {
             std::mem::swap(&mut self.side, &mut self.other);
         }
         let size = Size { cols: self.cols(), lines: self.lines() };
-        let history = self.side.grid.limit;
-        self.side = Side::new(size, history);
-        self.other = Side::new(size, 0);
+        let keep = self.side.grid.keep;
+        self.side = Side::new(size, keep);
+        self.other = Side::new(size, NOTHING);
+        self.prompt = None;
         self.modes = first_modes(self.graphemes);
         self.region = 0..size.lines;
         self.tabs = (0..size.cols).map(|c| c % 8 == 0).collect();

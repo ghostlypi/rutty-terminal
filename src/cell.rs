@@ -31,7 +31,7 @@ const BG: u32 = 33;
 const ATTRS: u32 = 53;
 const KIND: u32 = 62;
 const RGB: u64 = 1 << KIND;
-const TABLE: u64 = 2 << KIND;
+pub(crate) const TABLE: u64 = 2 << KIND;
 
 impl Cell {
     pub(crate) fn new(c: char, rest: u64) -> Cell {
