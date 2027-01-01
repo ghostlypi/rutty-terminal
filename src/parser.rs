@@ -99,6 +99,11 @@ impl Parser {
         Parser::default()
     }
 
+    /// Nothing is cut off in the middle.
+    pub fn idle(&self) -> bool {
+        self.state == State::Text && self.n_partial == 0 && self.sync.is_none() && self.waiting.is_empty()
+    }
+
     /// When a program must have finished its synchronized update, if one is going on.
     pub fn deadline(&self) -> Option<Instant> {
         self.sync
@@ -650,7 +655,7 @@ fn run_osc<L: Listener>(term: &mut Term<L>, osc: &[u8], end: &'static str) {
                 }
             }
         }
-        (b"133", Some([kind, ..])) => term.shell_mark(*kind),
+        (b"133", Some([kind, rest @ ..])) => term.shell_mark(*kind, rest),
         (b"50", Some(rest)) => {
             let shape = match rest {
                 b"CursorShape=0" => Shape::Block,

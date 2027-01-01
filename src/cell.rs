@@ -11,6 +11,7 @@
 //! ```
 //!
 //! A blank cell is all zeros, so fresh memory is an empty screen.
+use crate::save::{In, Out};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
@@ -238,7 +239,61 @@ impl Used {
     }
 }
 
+impl Color {
+    fn save(self, o: &mut Out) {
+        o.num(match self {
+            Color::Rgb(r, g, b) => 1 << 24 | (r as u64) << 16 | (g as u64) << 8 | b as u64,
+            _ => self.code().unwrap_or(0),
+        });
+    }
+    fn load(i: &mut In) -> Option<Color> {
+        let n = i.num()?;
+        Some(if n >> 24 & 1 != 0 { Color::Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8) } else { Color::decode(n) })
+    }
+}
+
+impl Style {
+    pub(crate) fn save(&self, o: &mut Out) {
+        self.fg.save(o);
+        self.bg.save(o);
+        o.num(self.attrs);
+        o.maybe(self.underline, |o, c| c.save(o));
+        o.maybe(self.link.as_ref(), |o, l| o.bytes(l.as_bytes()));
+    }
+    pub(crate) fn load(i: &mut In) -> Option<Style> {
+        Some(Style { fg: Color::load(i)?, bg: Color::load(i)?, attrs: i.num()? as u16, underline: i.maybe(Color::load)?, link: i.maybe(|i| i.text())?.map(Arc::from) })
+    }
+}
+
+impl<T: Clone + Eq + Hash> Table<T> {
+    fn save(&self, o: &mut Out, one: impl Fn(&mut Out, &T)) {
+        o.num(self.values.len());
+        self.values.iter().for_each(|v| o.maybe(v.as_ref(), |o, v| one(o, v)));
+    }
+    fn load(i: &mut In, one: impl Fn(&mut In) -> Option<T>) -> Option<Table<T>> {
+        let mut t = Table::default();
+        for n in 0..i.num()? {
+            let v = i.maybe(&one)?;
+            match &v {
+                Some(v) => drop(t.numbers.insert(v.clone(), n as u32)),
+                None => t.free.push(n as u32),
+            }
+            t.values.push(v);
+        }
+        t.sweep_at = (2 * t.numbers.len()).max(FIRST_SWEEP);
+        Some(t)
+    }
+}
+
 impl Tables {
+    pub fn save(&self, o: &mut Out) {
+        self.styles.save(o, |o, s| s.save(o));
+        self.clusters.save(o, |o, c| o.bytes(c.iter().collect::<String>().as_bytes()));
+    }
+    pub fn load(i: &mut In) -> Option<Tables> {
+        Some(Tables { styles: Table::load(i, Style::load)?, clusters: Table::load(i, |i| Some(i.text()?.chars().collect()))? })
+    }
+
     /// Style bits of a cell for `s`.
     pub fn encode(&mut self, s: &Style) -> u64 {
         if s.underline.is_none() && s.link.is_none() {
@@ -275,6 +330,11 @@ impl Tables {
     }
 
     #[inline]
+    /// The character, if that is ASCII.
+    pub fn ascii(&self, c: Cell) -> u8 {
+        u8::try_from(self.char(c)).unwrap_or(0xff)
+    }
+
     pub fn char(&self, c: Cell) -> char {
         if c.0 & CLUSTER != 0 {
             return self.cluster(c).first().copied().unwrap_or(' ');

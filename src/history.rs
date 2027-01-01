@@ -7,11 +7,12 @@
 //!
 //! Compression comes later and elsewhere: a block that is well off the screen is packed by another
 //! thread, so a long command costs little memory and its output is not slowed down.
-use crate::cell::{CLUSTER, Cell, STYLE, TABLE, Used};
+use crate::save::{Extent, In, Out, Vault};
+use crate::cell::{CLUSTER, Cell, STYLE, TABLE, Tables, Used};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use zstd::bulk::{Compressor, Decompressor};
@@ -52,9 +53,38 @@ struct Packed {
     rows: Box<[u8]>,
 }
 
-impl Packed {
+/// A packed block for good: in memory that is shared, if there is a vault.
+enum Kept {
+    Here(Packed),
+    There { all: Extent, words: usize, vault: Arc<Vault> },
+}
+
+impl Kept {
+    fn new(p: Packed, vault: &Option<Arc<Vault>>) -> Kept {
+        let all = vault.as_ref().and_then(|v| Some((v.put([&p.words, &p.rows]).ok()?, v.clone())));
+        match all {
+            Some((all, vault)) => Kept::There { all, words: p.words.len(), vault },
+            None => Kept::Here(p),
+        }
+    }
     fn len(&self) -> usize {
-        self.words.len() + self.rows.len()
+        match self {
+            Kept::Here(p) => p.words.len() + p.rows.len(),
+            Kept::There { all, .. } => all.len as usize,
+        }
+    }
+    /// Calls `f` with the words and the rows.
+    fn with(&self, f: impl FnOnce(&[u8], &[u8])) {
+        match self {
+            Kept::Here(p) => f(&p.words, &p.rows),
+            Kept::There { all, words, vault } => {
+                let mut b = vec![];
+                match vault.get(all, &mut b) {
+                    Ok(()) => f(&b[..*words], &b[*words..]),
+                    Err(_) => f(&[], &[]),
+                }
+            }
+        }
     }
 }
 
@@ -62,7 +92,7 @@ enum Data {
     Loose(Words),
     /// Being packed.
     Waiting(Arc<Job>),
-    Packed(Packed),
+    Packed(Kept),
 }
 
 /// A packed block that is being read.
@@ -86,8 +116,12 @@ struct Block {
 
 #[derive(Default)]
 pub struct History {
+    /// Another one for each, and when it starts over: so are the numbers of its lines.
+    pub id: u64,
     /// Nothing is packed.
     plain: bool,
+    /// Where packed blocks go, if not into our own memory.
+    vault: Option<Arc<Vault>>,
     /// 0..16 cells, 16..18 width, 18 wrapped, 19.. first word, counting from the very first.
     /// Packed blocks have those of their own lines; this is the rest.
     rows: VecDeque<u64>,
@@ -114,7 +148,7 @@ pub struct History {
     /// For the block that comes next: see there.
     wraps: bool,
     /// Lines that commands start on, counting from the very first line, and how many are gone.
-    starts: VecDeque<u64>,
+    starts: VecDeque<(u64, bool)>,
     gone: u64,
     /// The packed block that was read last.
     open: RefCell<Option<Open>>,
@@ -141,14 +175,18 @@ fn pack(job: &Job) -> Packed {
 }
 
 /// What `pack` packed. The places of the lines count from `first`.
-fn unpack(packed: &Packed, lines: usize, first: u64, words: &mut [u64], rows: &mut Vec<u64>) {
+fn unpack(packed: &Kept, lines: usize, first: u64, words: &mut [u64], rows: &mut Vec<u64>) {
+    packed.with(|w, r| unpack_parts(w, r, lines, first, words, rows));
+}
+
+fn unpack_parts(packed_words: &[u8], packed_rows: &[u8], lines: usize, first: u64, words: &mut [u64], rows: &mut Vec<u64>) {
     UNPACK.with_borrow_mut(|d| {
         // SAFETY: as above, and any bytes make a number.
         let out = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), size_of_val(words)) };
-        let _ok = d.decompress_to_buffer(&packed.words, out);
+        let _ok = d.decompress_to_buffer(packed_words, out);
         debug_assert!(_ok.is_ok());
         let mut planes = vec![0; lines * 3];
-        let _ok = d.decompress_to_buffer(&packed.rows, &mut planes);
+        let _ok = d.decompress_to_buffer(packed_rows, &mut planes);
         debug_assert_eq!(_ok.ok(), Some(lines * 3));
         rows.clear();
         let mut place = first;
@@ -239,10 +277,25 @@ pub struct Keep {
     pub bytes: usize,
 }
 
+fn next_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Relaxed) + 1
+}
+
 impl History {
     pub fn new(keep: Keep) -> History {
         // A number of lines is small enough as it is.
-        History { plain: keep.commands == 0, ..History::default() }
+        History { id: next_id(), plain: keep.commands == 0, ..History::default() }
+    }
+
+    /// An empty one in its place, for the same lines in another width.
+    pub fn anew(&self, keep: Keep) -> History {
+        History { vault: self.vault.clone(), ..History::new(keep) }
+    }
+
+    /// Put what is packed from now on into `vault`.
+    pub fn share(&mut self, vault: Arc<Vault>) {
+        self.vault = Some(vault);
     }
 
     pub fn len(&self) -> usize {
@@ -259,21 +312,30 @@ impl History {
         self.packed + (self.first + self.blocks.len() as u64 - self.waiting) as usize * BLOCK * 8 + self.rows.len() * 8
     }
 
-    /// A command starts on the line that is pushed next.
-    pub fn start(&mut self) {
+    /// A command starts on the line that is pushed next. Says if it failed, as far as is known.
+    pub fn start(&mut self, failed: bool) {
         let line = self.gone + self.len() as u64;
-        if self.starts.back() != Some(&line) {
-            self.starts.push_back(line);
+        match self.starts.back_mut() {
+            Some(last) if last.0 == line => last.1 |= failed,
+            _ => self.starts.push_back((line, failed)),
         }
     }
 
-    pub fn starts_at(&self, i: usize) -> bool {
-        self.starts.binary_search(&(self.gone + i as u64)).is_ok()
+    /// Whether a command starts on line `i`, and if so whether it failed.
+    pub fn starts_at(&self, i: usize) -> Option<bool> {
+        self.starts.binary_search_by_key(&(self.gone + i as u64), |s| s.0).ok().map(|s| self.starts[s].1)
+    }
+
+    /// The last command failed.
+    pub fn failed(&mut self) {
+        if let Some(last) = self.starts.back_mut() {
+            last.1 = true;
+        }
     }
 
     /// Whether line `i` is part of the last `n` commands, or of what was there before any.
     pub fn recent(&self, i: usize, n: usize) -> bool {
-        n > 0 && self.starts.len().checked_sub(n).is_none_or(|k| self.starts[k] <= self.gone + i as u64)
+        n > 0 && self.starts.len().checked_sub(n).is_none_or(|k| self.starts[k].0 <= self.gone + i as u64)
     }
 
     /// Hand over all but the newest `keep` blocks, and take back those that are done. With 0,
@@ -342,7 +404,7 @@ impl History {
                 // If somebody is at it already, they may not get the time to finish.
                 let _ = job.packed.set(pack(&job));
             }
-            b.data = Data::Packed(Packed::default());
+            b.data = Data::Packed(Kept::Here(Packed::default()));
             let packed = match Arc::try_unwrap(job) {
                 Ok(mut job) => {
                     if self.spare.len() < SPARE {
@@ -353,6 +415,7 @@ impl History {
                 // The other thread lets go of it just after, or is still at it.
                 Err(job) => job.packed.get_or_init(|| pack(&job)).clone(),
             };
+            let packed = Kept::new(packed, &self.vault);
             self.packed += packed.len();
             b.data = Data::Packed(packed);
             let end = b.line + b.lines as u64;
@@ -385,8 +448,8 @@ impl History {
             if self.blocks.is_empty() {
                 (self.first, self.loose, self.waiting) = (number, number, number);
             }
-            while let Some(line) = old.starts.pop_front_if(|l| *l < old.gone + n as u64) {
-                self.starts.push_back(line - old.gone + self.near());
+            while let Some((line, failed)) = old.starts.pop_front_if(|l| l.0 < old.gone + n as u64) {
+                self.starts.push_back((line - old.gone + self.near(), failed));
             }
             let Some(mut b) = old.blocks.pop_front() else { break };
             if let Data::Packed(p) = &b.data {
@@ -479,8 +542,8 @@ impl History {
             if row >> 18 & 1 != 0 || cells(row) > cols {
                 return false;
             }
-            if start {
-                self.start();
+            if let Some(failed) = start {
+                self.start(failed);
             }
             if let Some(out) = self.place(row & 0x7ffff, cells(row), if rare { TABLE } else { 0 }) {
                 out.copy_from_slice(data);
@@ -595,6 +658,29 @@ impl History {
         self.with(i, |row, _, data| Self::decode(row, data, out))
     }
 
+    /// Number of the oldest line, counting from the very first.
+    pub fn first(&self) -> u64 {
+        self.gone
+    }
+
+    /// Lines that commands start on, in such numbers, and whether those failed.
+    pub fn commands(&self) -> impl Iterator<Item = (u64, bool)> {
+        self.starts.iter().copied()
+    }
+
+    /// Adds the ASCII of line `i` to `out`, and something else for every other character.
+    pub fn text(&self, i: usize, tables: &Tables, out: &mut Vec<u8>) -> bool {
+        self.with(i, |row, _, data| {
+            match row >> 16 & 3 {
+                _ if data.is_empty() => {}
+                BYTES => out.extend(bytes(&data[1..])[..cells(row)].iter().map(|b| b ^ 0x20)),
+                HALVES => out.extend((0..cells(row)).map(|i| (data[i / 2] >> (i % 2 * 32)) as u8 ^ 0x20)),
+                _ => out.extend(data.iter().map(|w| tables.ascii(Cell(*w)))),
+            }
+            row >> 18 & 1 != 0
+        })
+    }
+
     pub fn wrapped(&self, i: usize) -> bool {
         self.with(i, |row, _, _| row >> 18 & 1 != 0)
     }
@@ -607,7 +693,7 @@ impl History {
         } else if self.rows.pop_front().is_some() {
             self.gone += 1;
         }
-        if self.starts.front().is_some_and(|l| *l < self.gone) {
+        if self.starts.front().is_some_and(|l| l.0 < self.gone) {
             self.starts.pop_front();
         }
         // The number of the block that the oldest line is in now.
@@ -667,7 +753,7 @@ impl History {
         }
         let wrapped = self.len().checked_sub(1).map(|last| self.get(last, out))?;
         let row = self.rows.pop_back()?;
-        if self.starts.back() == Some(&(self.gone + self.len() as u64)) {
+        if self.starts.back().is_some_and(|l| l.0 == self.gone + self.len() as u64) {
             self.starts.pop_back();
         }
         self.end = at(row);
@@ -697,9 +783,142 @@ impl History {
 
     pub fn clear(&mut self) {
         let freed = self.packed;
-        *self = History { plain: self.plain, ..History::default() };
+        *self = History { id: next_id(), plain: self.plain, vault: self.vault.take(), ..History::default() };
         self.freed = freed;
         self.give_back(1 << 20);
+    }
+
+    /// All blocks are packed, also the one that is written to.
+    pub fn pack(&mut self) {
+        if !self.plain {
+            self.pack_old(0);
+            // What comes next goes into a block of its own.
+            if self.loose == self.first + self.blocks.len() as u64 {
+                self.end = self.end.max(self.loose * BLOCK as u64);
+            }
+            // Nothing is being written just now.
+            self.spare.clear();
+            self.open.take();
+        }
+    }
+
+    /// Write it down. Packed blocks that are in a vault are only mentioned, unless `all` is to go along.
+    pub fn save(&self, o: &mut Out, all: bool) {
+        for n in [self.gone, self.deep as u64, self.first, self.end, self.loose, self.waiting] {
+            o.num(n);
+        }
+        o.flag(self.plain);
+        o.flag(self.wraps);
+        o.num(self.starts.len());
+        for (line, failed) in &self.starts {
+            o.num(*line);
+            o.flag(*failed);
+        }
+        o.words(self.rows.iter().copied());
+        o.num(self.blocks.len());
+        for (i, b) in self.blocks.iter().enumerate() {
+            for n in [b.line, b.lines as u64, b.widest as u64, b.rare as u64 | (b.wraps as u64) << 1] {
+                o.num(n);
+            }
+            match &b.data {
+                Data::Loose(w) => {
+                    o.num(0u64);
+                    let used = (self.end - (self.first + i as u64) * BLOCK as u64).min(BLOCK as u64);
+                    o.bytes(bytes(&w[..used as usize]));
+                }
+                Data::Waiting(job) => {
+                    o.num(1u64);
+                    o.bytes(bytes(&job.words[..job.used]));
+                    o.words(job.rows.iter().map(|r| *r as u64));
+                }
+                Data::Packed(Kept::There { all: e, words, .. }) if !all => {
+                    o.num(2u64);
+                    o.num(e.at);
+                    o.num(*words);
+                    o.num(e.len as usize - 8 - words);
+                }
+                Data::Packed(p) => {
+                    o.num(3u64);
+                    p.with(|w, r| {
+                        o.bytes(w);
+                        o.bytes(r);
+                    });
+                }
+            }
+        }
+    }
+
+    /// What was written down. Packed blocks that are gone by now take all before them along: those
+    /// were the oldest.
+    pub fn load(i: &mut In, keep: Keep, vault: Option<Arc<Vault>>) -> Option<History> {
+        let mut h = History::new(keep);
+        h.vault = vault;
+        h.gone = i.num()?;
+        h.deep = i.size()?;
+        (h.first, h.end, h.loose, h.waiting) = (i.num()?, i.num()?, i.num()?, i.num()?);
+        h.helped = h.waiting;
+        let plain = i.flag()?;
+        h.wraps = i.flag()?;
+        for _ in 0..i.num()? {
+            h.starts.push_back((i.num()?, i.flag()?));
+        }
+        h.rows = i.words()?.collect();
+        let whole = |b: &[u8]| {
+            let mut w = vec![0u64; BLOCK].into_boxed_slice();
+            b.as_chunks::<8>().0.iter().zip(&mut w).for_each(|(b, w)| *w = u64::from_ne_bytes(*b));
+            w
+        };
+        let mut lost = None;
+        for n in 0..i.num()? {
+            let (line, lines, widest, flags) = (i.num()?, i.size()?, i.size()?, i.num()?);
+            let data = match i.num()? {
+                0 => Data::Loose(whole(i.bytes()?)),
+                1 => {
+                    let b = i.bytes()?;
+                    let rows: Box<[u32]> = i.words()?.map(|r| r as u32).collect();
+                    let job = Arc::new(Job { words: whole(b), used: b.len() / 8, rows, taken: Default::default(), packed: Default::default() });
+                    if let Some(to) = &*PACKER {
+                        let _ = to.send(Arc::downgrade(&job));
+                    }
+                    Data::Waiting(job)
+                }
+                2 => {
+                    let (at, words, rows) = (i.num()?, i.size()?, i.size()?);
+                    let vault = h.vault.clone()?;
+                    Data::Packed(match vault.find(at, [words, rows]) {
+                        Some(all) => Kept::There { all, words, vault },
+                        None => {
+                            lost = Some(n);
+                            Kept::Here(Packed::default())
+                        }
+                    })
+                }
+                3 => Data::Packed(Kept::new(Packed { words: i.bytes()?.into(), rows: i.bytes()?.into() }, &h.vault)),
+                _ => return None,
+            };
+            if let Data::Packed(p) = &data {
+                h.packed += p.len();
+            }
+            h.blocks.push_back(Block { data, line, lines, rare: flags & 1 != 0, widest, wraps: flags & 2 != 0 });
+        }
+        // What the rest relies on.
+        let blocks = h.first + h.blocks.len() as u64;
+        let sound = h.first <= h.waiting && h.waiting <= h.loose && h.loose <= blocks && h.end <= blocks * BLOCK as u64 + BLOCK as u64;
+        let placed = h.rows.iter().all(|r| words(*r) == 0 || (h.waiting..blocks).contains(&(at(*r) / BLOCK as u64)));
+        let kinds = h.blocks.iter().enumerate().all(|(n, b)| matches!(b.data, Data::Packed(_)) == (h.first + (n as u64) < h.waiting));
+        if !sound || !placed || !kinds {
+            return None;
+        }
+        if let Some(n) = lost {
+            let b = &h.blocks[n as usize];
+            for _ in h.gone..(b.line + b.lines as u64).min(h.near()) {
+                h.pop_oldest();
+            }
+        }
+        if plain != h.plain && !h.plain {
+            h.pack_old(LOOSE);
+        }
+        Some(h)
     }
 
     pub(crate) fn mark(&self, used: &mut Used) {
@@ -726,7 +945,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell::{Color, Style, Tables};
+    use crate::cell::{Color, Style};
 
     #[test]
     fn every_width_comes_back_the_same() {
@@ -847,7 +1066,7 @@ mod tests {
         let keep = Keep { lines: 100, commands: 2, bytes: 1 << 20 };
         let mut h = History::default();
         let run = |h: &mut History, n: usize| {
-            h.start();
+            h.start(false);
             (0..n).for_each(|_| (h.push(&text, false), h.trim(keep)).1);
         };
         run(&mut h, 5000);
@@ -863,6 +1082,11 @@ mod tests {
     /// Everything that can be done to a history, in any order, next to a list that is easy to get right.
     #[test]
     fn whatever_is_done_the_lines_stay_the_same() {
+        check(None);
+        check(Vault::new().ok());
+    }
+
+    fn check(vault: Option<Arc<Vault>>) {
         let mut seed = 7u64;
         let mut random = move |n: usize| {
             seed ^= seed << 13;
@@ -870,9 +1094,9 @@ mod tests {
             seed ^= seed << 17;
             (seed >> 20) as usize % n
         };
-        let (mut h, mut all, mut out) = (History::default(), VecDeque::<(Vec<Cell>, bool, bool)>::new(), vec![]);
+        let (mut h, mut all, mut out) = (History { vault: vault.clone(), ..History::default() }, VecDeque::<(Vec<Cell>, bool, Option<bool>)>::new(), vec![]);
         for step in 0..3000 {
-            match random(12) {
+            match random(13) {
                 0..6 => {
                     let (n, longest, blank) = (random(3000), 1 + random(300), 1 + random(4));
                     for i in 0..n {
@@ -880,9 +1104,9 @@ mod tests {
                         let color = [0, 5 << 24, 300 << 24][random(3)];
                         let mut row: Vec<Cell> = (0..len).map(|c| Cell::new((b'a' + (c * i % 26) as u8) as char, color * (c as u64 % 2))).collect();
                         row.extend((len > 0).then(|| Cell::new('.', 0)));
-                        let (wrapped, start) = (random(9) == 0, random(500) == 0);
-                        if start {
-                            h.start();
+                        let (wrapped, start) = (random(9) == 0, (random(500) == 0).then(|| random(2) == 0));
+                        if let Some(failed) = start {
+                            h.start(failed);
                         }
                         h.push(&row, wrapped);
                         all.push_back((row, wrapped, start));
@@ -897,17 +1121,28 @@ mod tests {
                     }
                 }
                 9 => h.pack_old(1 + random(3)),
+                12 => {
+                    // Another process goes on with it, or nobody does and it was only written down.
+                    let (mut o, all) = (Out::default(), random(2) == 0);
+                    if random(2) == 0 {
+                        h.pack();
+                    }
+                    h.save(&mut o, all);
+                    let keep = Keep { lines: usize::MAX, commands: 1, bytes: usize::MAX };
+                    let new = History::load(&mut In(&o.0), keep, vault.clone());
+                    std::mem::forget(std::mem::replace(&mut h, new.unwrap_or_else(|| panic!("step {step}"))));
+                }
                 10 if random(4) == 0 => {
                     // As resizing does.
-                    let (mut old, cols) = (std::mem::take(&mut h), 1 + random(300));
+                    let (mut old, cols) = (std::mem::replace(&mut h, History { vault: vault.clone(), ..History::default() }), 1 + random(300));
                     while old.len() > 0 {
                         h.adopt(&mut old, cols, 1 + random(20_000));
                         if old.len() > 0 && !h.carry(&mut old, cols) {
                             let start = old.starts_at(0);
                             let wrapped = old.get(0, &mut out);
                             old.pop_oldest();
-                            if start {
-                                h.start();
+                            if let Some(failed) = start {
+                                h.start(failed);
                             }
                             h.push(&out, wrapped);
                         }

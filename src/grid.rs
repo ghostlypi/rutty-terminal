@@ -1,6 +1,8 @@
 //! The lines on screen and the history above them.
 use crate::cell::{Cell, LEADING, Tables, Used};
 use crate::history::{History, Keep};
+use crate::save::{In, Out, Vault};
+use std::sync::Arc;
 use std::ops::Range;
 
 /// A line on screen.
@@ -16,8 +18,8 @@ pub(crate) struct Row {
     pub wide: bool,
     /// Changed since the window last looked.
     pub dirty: bool,
-    /// A command was entered here.
-    pub start: bool,
+    /// A command was entered here, and whether it failed as far as is known.
+    pub start: Option<bool>,
 }
 
 pub(crate) struct Grid {
@@ -41,6 +43,8 @@ struct Mark {
     col: usize,
     to: Option<(usize, usize)>,
 }
+
+const NOTHING: Keep = Keep { lines: 0, commands: 0, bytes: 0 };
 
 impl Grid {
     pub fn new(lines: usize, cols: usize, keep: Keep) -> Grid {
@@ -119,7 +123,7 @@ impl Grid {
     pub fn clear(&mut self, line: usize, blank: Cell) {
         let cols = self.cols;
         let r = self.row_mut(line);
-        (r.len, r.wrapped, r.wide, r.dirty, r.start) = (0, false, false, true, false);
+        (r.len, r.wrapped, r.wide, r.dirty, r.start) = (0, false, false, true, None);
         if blank.0 != 0 {
             self.open(line, cols).1.fill(blank);
         }
@@ -147,8 +151,8 @@ impl Grid {
         if region.start == 0 && self.keep.lines > 0 {
             for line in 0..n {
                 let r = self.rows[self.index(line)];
-                if r.start {
-                    self.history.start();
+                if let Some(failed) = r.start {
+                    self.history.start(failed);
                 }
                 self.history.push(&self.cells[r.at as usize..][..r.len as usize], r.wrapped);
                 self.history.trim(self.keep);
@@ -218,11 +222,57 @@ impl Grid {
     /// may be one too many now.
     pub fn let_go(&mut self) {
         if self.keep.commands > 0 {
-            let shown = self.rows.iter().filter(|r| r.start).count();
+            let shown = self.rows.iter().filter(|r| r.start.is_some()).count();
             self.history.trim(Keep { commands: self.keep.commands.saturating_sub(shown), ..self.keep });
             self.history.give_back(1 << 20);
             self.offset = self.offset.min(self.history.len());
         }
+    }
+
+    /// The last command failed.
+    pub fn failed(&mut self) {
+        match (0..self.lines).rev().find(|l| self.row(*l).start.is_some()) {
+            Some(line) => self.row_mut(line).start = Some(true),
+            None => self.history.failed(),
+        }
+    }
+
+    /// Whether the command failed that starts on this line, counted as for `read`.
+    pub fn failed_at(&self, line: i32) -> bool {
+        let start = if line >= 0 { self.row(line as usize).start } else { self.history.starts_at((self.history.len() as i32 + line) as usize) };
+        start == Some(true)
+    }
+
+    pub fn save(&self, o: &mut Out, all: bool) {
+        for n in [self.lines, self.cols, self.offset] {
+            o.num(n);
+        }
+        for line in 0..self.lines {
+            let r = self.row(line);
+            o.num(r.wrapped as u64 | (r.wide as u64) << 1 | (r.start.is_some() as u64) << 2 | ((r.start == Some(true)) as u64) << 3);
+            o.words(self.used(line).iter().map(|c| c.0));
+        }
+        self.history.save(o, all);
+    }
+
+    pub fn load(i: &mut In, keep: Keep, vault: Option<Arc<Vault>>) -> Option<Grid> {
+        let (lines, cols, offset) = (i.size()?, i.size()?, i.size()?);
+        if !(1..=10_000).contains(&lines) || !(2..=10_000).contains(&cols) {
+            return None;
+        }
+        let mut g = Grid::new(lines, cols, NOTHING);
+        for line in 0..lines {
+            let flags = i.num()?;
+            let text = i.words()?;
+            let n = text.len().min(cols);
+            let (r, cells) = g.open(line, n);
+            cells.iter_mut().zip(text).for_each(|(c, t)| *c = Cell(t));
+            (r.wrapped, r.wide, r.dirty) = (flags & 1 != 0, flags & 2 != 0, true);
+            r.start = (flags & 4 != 0).then_some(flags & 8 != 0);
+        }
+        (g.keep, g.history) = (keep, History::load(i, keep, vault)?);
+        g.offset = offset.min(g.history.len());
+        Some(g)
     }
 
     pub fn mark(&self, used: &mut Used) {
@@ -244,12 +294,12 @@ impl Grid {
             *saved = saved.saturating_sub(over);
         }
         *saved = (*saved).min(lines - 1);
-        let mut old: Vec<(Vec<Cell>, bool, bool)> = (0..self.lines.min(lines)).map(|l| (self.used(l).to_vec(), self.row(l).wrapped, self.row(l).start)).collect();
+        let mut old: Vec<(Vec<Cell>, bool, Option<bool>)> = (0..self.lines.min(lines)).map(|l| (self.used(l).to_vec(), self.row(l).wrapped, self.row(l).start)).collect();
         let back = lines.saturating_sub(self.lines);
         self.offset = self.offset.saturating_sub(back);
         for _ in 0..back {
             let mut row = vec![];
-            let start = self.history.len().checked_sub(1).is_some_and(|i| self.history.starts_at(i));
+            let start = self.history.len().checked_sub(1).and_then(|i| self.history.starts_at(i));
             let Some(wrapped) = self.history.pop_newest(&mut row) else { break };
             old.insert(0, (row, wrapped, start));
             *cursor += 1;
@@ -259,7 +309,7 @@ impl Grid {
         self.show(lines, cols, old);
     }
 
-    fn show(&mut self, lines: usize, cols: usize, text: Vec<(Vec<Cell>, bool, bool)>) {
+    fn show(&mut self, lines: usize, cols: usize, text: Vec<(Vec<Cell>, bool, Option<bool>)>) {
         self.allocate(lines, cols);
         for (line, (row, wrapped, start)) in text.into_iter().take(lines).enumerate() {
             let n = row.len().min(cols);
@@ -290,13 +340,16 @@ impl Grid {
         for line in 0..content {
             let r = *self.row(line);
             let row = &self.cells[r.at as usize..][..r.len as usize];
-            if r.start {
-                self.history.start();
+            if let Some(failed) = r.start {
+                self.history.start(failed);
             }
             self.history.push(row, r.wrapped && line + 1 < content);
         }
 
-        let mut old = std::mem::replace(&mut self.history, History::new(self.keep));
+        let mut old = {
+            let new = self.history.anew(self.keep);
+            std::mem::replace(&mut self.history, new)
+        };
         let (mut row, mut text, mut line) = (vec![], vec![], 0);
         // No need to look at long stretches that fit, other than where the marks are.
         let marked = marks.iter().map(|m| m.line).min().unwrap_or(0);
@@ -311,8 +364,8 @@ impl Grid {
             let first = line;
             let mut spots = [None; 4];
             loop {
-                if old.starts_at(0) {
-                    self.history.start();
+                if let Some(failed) = old.starts_at(0) {
+                    self.history.start(failed);
                 }
                 let wrapped = old.get(0, &mut row);
                 old.pop_oldest();

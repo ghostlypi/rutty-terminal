@@ -1,8 +1,11 @@
 //! The state of a terminal, and what each control sequence does to it.
 use crate::cell::{Cell, Color, LEADING, SPACER, Style, Tables, WIDE, WIDTH, attr};
 use crate::grid::Grid;
-use crate::history::Keep;
+use crate::errors::Number;
+use crate::history::{History, Keep};
+use crate::save::{In, Out, Vault};
 use crate::select::Selection;
+use std::sync::Arc;
 use std::ops::{BitOr, BitOrAssign, Range};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -141,6 +144,8 @@ pub enum Shape {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Scroll {
+    /// So many lines back.
+    To(usize),
     /// Lines towards the past.
     Lines(i32),
     PageUp,
@@ -207,6 +212,8 @@ pub struct Term<L> {
     prompt: Option<usize>,
     /// The shell says where commands start.
     marks: bool,
+    /// It said so of one that it has not said the end of.
+    runs: bool,
 }
 
 #[inline]
@@ -223,6 +230,7 @@ impl<L: Listener> Term<L> {
             other: Side::new(size, NOTHING),
             prompt: None,
             marks: false,
+            runs: false,
             tables: Tables::default(),
             pen: 0,
             blank: Cell(0),
@@ -241,6 +249,119 @@ impl<L: Listener> Term<L> {
             changed: true,
             last: None,
         }
+    }
+
+    /// Write it all down; see `History::save`.
+    pub fn save(&self, o: &mut Out, all: bool) {
+        self.tables.save(o);
+        o.flag(self.modes.contains(Modes::ALT_SCREEN));
+        for side in [&self.side, &self.other] {
+            side.grid.save(o, all);
+            for c in [&side.cursor, &side.saved] {
+                o.num(c.line);
+                o.num(c.col);
+                o.flag(c.wrap);
+                c.style.save(o);
+                c.drawing.iter().for_each(|d| o.flag(*d));
+            }
+            o.bytes(&side.keys);
+        }
+        o.num(self.pen);
+        o.num(self.blank.0);
+        o.num(self.modes.0);
+        o.num(self.region.start);
+        o.num(self.region.end);
+        o.bytes(&self.tabs.iter().map(|t| *t as u8).collect::<Vec<_>>());
+        o.num(self.charset);
+        self.colors.iter().for_each(|c| o.maybe(*c, |o, c| o.num(c)));
+        o.maybe(self.shape, |o, s| o.num(s as u64));
+        o.flag(self.blinking);
+        let title = |o: &mut Out, t: &Option<String>| o.maybe(t.as_ref(), |o, t| o.bytes(t.as_bytes()));
+        title(o, &self.title);
+        o.num(self.titles.len());
+        self.titles.iter().for_each(|t| title(o, t));
+        o.maybe(self.last, |o, c| o.num(c as u32));
+        o.maybe(self.prompt, |o, l| o.num(l));
+        o.flag(self.marks);
+        o.flag(self.runs);
+    }
+
+    /// A terminal as it was written down.
+    pub fn load(i: &mut In, config: Config, listener: L, vault: Option<Arc<Vault>>) -> Option<Term<L>> {
+        let mut t = Term::new(config, Size { cols: 2, lines: 1 }, listener);
+        t.tables = Tables::load(i)?;
+        // The normal screen has the history.
+        let (alternate, keep) = (i.flag()?, t.side.grid.keep);
+        let mut sides = vec![];
+        for normal in [!alternate, alternate] {
+            let grid = Grid::load(i, if normal { keep } else { NOTHING }, vault.clone().filter(|_| normal))?;
+            let (lines, cols) = (grid.lines, grid.cols);
+            let mut cursor = || {
+                let (line, col, wrap, style) = (i.size()?, i.size()?, i.flag()?, Style::load(i)?);
+                let mut drawing = [false; 4];
+                for d in &mut drawing {
+                    *d = i.flag()?;
+                }
+                Some(Cursor { line: line.min(lines - 1), col: col.min(cols - 1), wrap, style, drawing })
+            };
+            sides.push(Side { cursor: cursor()?, saved: cursor()?, grid, keys: i.bytes()?.to_vec() });
+        }
+        (t.other, t.side) = (sides.pop()?, sides.pop()?);
+        let (lines, cols) = (t.side.grid.lines, t.side.grid.cols);
+        if (t.other.grid.lines, t.other.grid.cols) != (lines, cols) {
+            return None;
+        }
+        (t.pen, t.blank, t.modes) = (i.num()?, Cell(i.num()?), Modes(i.num()? as u32));
+        t.region = i.size()?..i.size()?;
+        t.tabs = i.bytes()?.iter().map(|b| *b != 0).collect();
+        if t.region.start >= t.region.end || t.region.end > lines || t.tabs.len() != cols {
+            return None;
+        }
+        t.charset = i.size()?.min(3);
+        for c in t.colors.iter_mut() {
+            *c = i.maybe(|i| Some(i.num()? as u32))?;
+        }
+        t.shape = i.maybe(|i| Some([Shape::Block, Shape::Underline, Shape::Beam][i.size()?.min(2)]))?;
+        t.blinking = i.flag()?;
+        t.title = i.maybe(|i| i.text())?;
+        for _ in 0..i.num()? {
+            t.titles.push(i.maybe(|i| i.text())?);
+        }
+        t.last = i.maybe(|i| char::from_u32(i.num()? as u32))?;
+        t.prompt = i.maybe(|i| i.size())?.filter(|l| *l < lines);
+        (t.marks, t.runs) = (i.flag()?, i.flag()?);
+        Some(t)
+    }
+
+    /// Put packed history into `vault` from now on.
+    pub fn share(&mut self, vault: Arc<Vault>) {
+        let normal = if self.modes.contains(Modes::ALT_SCREEN) { &mut self.other } else { &mut self.side };
+        normal.grid.history.share(vault);
+    }
+    /// Make it small: nobody looks at it for a while.
+    pub fn pack(&mut self) {
+        self.side.grid.history.pack();
+        self.other.grid.history.pack();
+    }
+    /// Memory that the output of long commands takes, and the most that it may.
+    pub fn memory(&self) -> usize {
+        self.scrolled().bytes()
+    }
+    pub fn set_memory(&mut self, most: usize) {
+        let normal = if self.modes.contains(Modes::ALT_SCREEN) { &mut self.other } else { &mut self.side };
+        normal.grid.keep.bytes = most;
+    }
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+    /// A new program starts where an old one left off: below its text, and with nothing switched on.
+    pub fn succeed(&mut self) {
+        let parser = &mut crate::Parser::new();
+        parser.advance(self, b"\x1b[?1049l\x1b[!p\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[<99u\x1b(B\x0f");
+        if self.side.cursor.col > 0 {
+            parser.advance(self, b"\r\n");
+        }
+        (self.prompt, self.marks, self.runs, self.title) = (None, false, false, None);
     }
 
     // What the window reads.
@@ -282,6 +403,36 @@ impl<L: Listener> Term<L> {
     /// scrolled back, and history counts down from -1. Says if the text goes on in the next line.
     pub fn read(&self, line: i32, out: &mut Vec<Cell>) -> bool {
         self.side.grid.read(line, out)
+    }
+    /// The lines above the screen: never those of the alternate one, which has none.
+    pub(crate) fn scrolled(&self) -> &History {
+        &if self.modes.contains(Modes::ALT_SCREEN) { &self.other } else { &self.side }.grid.history
+    }
+    pub(crate) fn tables(&self) -> &Tables {
+        &self.tables
+    }
+    /// Numbers of the lines that commands start on.
+    pub fn commands(&self) -> Vec<Number> {
+        self.starts().map(|c| c.0).collect()
+    }
+    /// The same, and whether those commands failed.
+    pub(crate) fn starts(&self) -> impl Iterator<Item = (Number, bool)> {
+        let g = &self.side.grid;
+        let shown = (0..g.lines).filter_map(|l| Some((self.top() + l as u64, g.row(l).start?)));
+        self.scrolled().commands().chain(shown)
+    }
+    pub(crate) fn failed_at(&self, line: i32) -> bool {
+        self.side.grid.failed_at(line)
+    }
+    /// Adds the ASCII of a line to `out`, and something else for every other character. Lines count as
+    /// for `read`, and so does what it returns.
+    pub(crate) fn text(&self, line: i32, out: &mut Vec<u8>) -> bool {
+        let g = &self.side.grid;
+        if line < 0 {
+            return g.history.text((g.history.len() as i32 + line) as usize, &self.tables, out);
+        }
+        out.extend(g.used(line as usize).iter().map(|c| self.tables.ascii(*c)));
+        g.row(line as usize).wrapped
     }
     /// Whether a line's text goes on in the next.
     pub fn wrapped(&self, line: i32) -> bool {
@@ -327,6 +478,7 @@ impl<L: Listener> Term<L> {
             Scroll::Lines(n) => (old as i64 + n as i64).clamp(0, max as i64) as usize,
             Scroll::PageUp => (old + g.lines).min(max),
             Scroll::PageDown => old.saturating_sub(g.lines),
+            Scroll::To(n) => n.min(max),
             Scroll::Top => max,
             Scroll::Bottom => 0,
         };
@@ -388,19 +540,29 @@ impl<L: Listener> Term<L> {
 
     fn start(&mut self, line: usize) {
         if !self.modes.contains(Modes::ALT_SCREEN) {
-            self.side.grid.row_mut(line).start = true;
+            self.side.grid.row_mut(line).start = Some(false);
             self.side.grid.let_go();
         }
     }
 
     // Everything below is called by the parser.
 
-    /// OSC 133, with which a shell says what is what: A before the prompt, C before the output.
-    pub(crate) fn shell_mark(&mut self, kind: u8) {
+    /// OSC 133, with which a shell says what is what: A before the prompt, C before the output, D
+    /// after it, with the exit status.
+    pub(crate) fn shell_mark(&mut self, kind: u8, rest: &[u8]) {
         match kind {
+            b'D' => {
+                // With every prompt, also if nothing ran. 130 is Ctrl+C, and not news to anybody.
+                let status = rest.strip_prefix(b";").map_or(&b""[..], |r| r.split(|b| *b == b';').next().unwrap_or_default());
+                let fine = status.iter().all(|b| *b == b'0') || status == b"130";
+                if std::mem::take(&mut self.runs) && !fine && !self.modes.contains(Modes::ALT_SCREEN) {
+                    self.side.grid.failed();
+                    self.changed = true;
+                }
+            }
             b'A' => (self.prompt, self.marks) = (Some(self.side.cursor.line), true),
             b'C' => {
-                self.marks = true;
+                (self.marks, self.runs) = (true, true);
                 let line = self.prompt.take().unwrap_or(self.side.cursor.line);
                 self.start(line);
             }

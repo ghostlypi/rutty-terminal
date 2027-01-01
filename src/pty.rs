@@ -67,10 +67,31 @@ fn winsize([cols, lines, w, h]: Window) -> libc::winsize {
 
 /// A running program and our end of its terminal.
 pub struct Child {
-    child: std::process::Child,
+    /// None if somebody else started it.
+    child: Option<std::process::Child>,
     pub file: File,
     /// Becomes readable when the program ends.
     pidfd: OwnedFd,
+}
+
+/// Programs that we started and somebody else has the terminal of: they still end as our children.
+static GIVEN: Mutex<Vec<std::process::Child>> = Mutex::new(vec![]);
+
+impl Child {
+    /// A program that another process started. `pidfd` is one of it.
+    pub fn adopt(file: File, pidfd: OwnedFd) -> Child {
+        Child { child: None, file, pidfd }
+    }
+    /// Another handle on the terminal and on the program.
+    pub fn handles(&self) -> io::Result<(File, OwnedFd)> {
+        Ok((self.file.try_clone()?, self.pidfd.try_clone()?))
+    }
+    /// It goes on without us.
+    fn give_away(&mut self) {
+        let mut given = open(&GIVEN);
+        given.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        given.extend(self.child.take());
+    }
 }
 
 /// Whether the program that the terminal was started with is the one being typed to, rather than
@@ -125,7 +146,7 @@ pub fn spawn(c: Command, size: Window) -> io::Result<Child> {
     }
     let child = cmd.spawn().map_err(|e| io::Error::new(e.kind(), format!("cannot run {}: {e}", c.program)))?;
     let pidfd = watch(child.id())?;
-    Ok(Child { child, file: ours, pidfd })
+    Ok(Child { child: Some(child), file: ours, pidfd })
 }
 
 #[cfg(target_os = "linux")]
@@ -152,10 +173,10 @@ fn watch(pid: u32) -> io::Result<OwnedFd> {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
+        if let Some(child) = &mut self.child && let Ok(None) = child.try_wait() {
             // SAFETY: it has not been waited for, so the number is still its own.
-            unsafe { libc::kill(self.child.id() as i32, libc::SIGHUP) };
-            let _ = self.child.wait();
+            unsafe { libc::kill(child.id() as i32, libc::SIGHUP) };
+            let _ = child.wait();
         }
     }
 }
@@ -165,6 +186,10 @@ pub trait Tap: Send + 'static {
     /// Like `Read`. May say `WouldBlock` while it holds something back; it is asked again with
     /// more room once the terminal has taken what was read.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    /// It holds nothing back.
+    fn idle(&self) -> bool {
+        true
+    }
     /// Reading and writing is about to be waited for like this; `file` only the first time.
     fn waiting(&mut self, _: &Arc<Poller>, _file: Option<File>, e: Poll) -> Poll {
         e
@@ -174,6 +199,11 @@ pub trait Tap: Send + 'static {
 pub enum Input {
     Bytes(Cow<'static, [u8]>),
     Resize(Window),
+    /// Let go of the terminal without ending the program, and say when that is done. Output that came
+    /// until then is in `Term`.
+    Stop(mpsc::Sender<()>),
+    /// End the program, as when its terminal is closed.
+    End,
 }
 
 #[derive(Clone)]
@@ -242,16 +272,38 @@ impl<T: Tap, L: Listener> Reader<T, L> {
                 self.parser.stop_waiting(&mut self.term.lock());
                 self.listener.event(Event::Wakeup);
             }
+            let mut stop = None;
             while let Ok(i) = self.from.try_recv() {
                 match i {
                     Input::Bytes(b) if !b.is_empty() => self.out.push_back(b),
                     Input::Bytes(_) => {}
+                    Input::Stop(done) => stop = Some(done),
+                    Input::End => {
+                        #[cfg(target_os = "linux")]
+                        // SAFETY: a plain system call on our own descriptor.
+                        unsafe {
+                            libc::syscall(libc::SYS_pidfd_send_signal, self.child.pidfd.as_raw_fd(), libc::SIGHUP, 0, 0);
+                        }
+                        let _ = self.poller.delete(&self.child.file);
+                        let _ = self.poller.delete(&self.child.pidfd);
+                        // Dropping it waits for the program, which may take its time. Nothing else does.
+                        return Ok(());
+                    }
                     Input::Resize(s) => {
                         let s = winsize(s);
                         // SAFETY: the kernel reads `s` during the call.
                         unsafe { libc::ioctl(self.child.file.as_raw_fd(), libc::TIOCSWINSZ, &s) };
                     }
                 }
+            }
+            if let Some(done) = stop {
+                self.finish();
+                let _ = self.poller.delete(&self.child.file);
+                let _ = self.poller.delete(&self.child.pidfd);
+                self.child.give_away();
+                drop(self);
+                let _ = done.send(());
+                return Ok(());
             }
             let mut ended = false;
             for e in events.iter() {
@@ -266,7 +318,7 @@ impl<T: Tap, L: Listener> Reader<T, L> {
                 }
             }
             if ended {
-                if let Ok(Some(status)) = self.child.child.try_wait() {
+                if let Some(Ok(Some(status))) = self.child.child.as_mut().map(|c| c.try_wait()) {
                     self.listener.event(Event::ChildExit(status));
                 }
                 // What it wrote last. Something it left running may go on forever, so not for long.
@@ -292,6 +344,22 @@ impl<T: Tap, L: Listener> Reader<T, L> {
         let _ = self.poller.delete(&self.child.file);
         let _ = self.poller.delete(&self.child.pidfd);
         result
+    }
+
+    /// Read until no sequence is cut in half, and write what is typed already. Programs rarely stop in
+    /// the middle of something, so not for long.
+    fn finish(&mut self) {
+        let end = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < end {
+            let _ = self.write();
+            if self.parser.idle() && self.tap.idle() && self.out.is_empty() {
+                return;
+            }
+            if !self.read().is_ok_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        self.parser.stop_waiting(&mut self.term.lock());
     }
 
     /// Returns how many bytes the terminal took.
