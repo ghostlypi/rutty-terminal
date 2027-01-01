@@ -11,15 +11,20 @@ use crate::cell::{CLUSTER, Cell, STYLE, TABLE, Used};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+use zstd::bulk::{Compressor, Decompressor};
 
 /// Words in a block.
 const BLOCK: usize = 32 << 10;
 /// The newest blocks stay as they are.
 const LOOSE: usize = 4;
 const SPARE: usize = 2;
-/// Blocks that may wait for the other thread. Past that, whoever writes them packs them.
-const WAITING: usize = 32;
+/// Blocks that may wait for the thread that packs, which only gets the time that nobody else wants.
+/// From here on others help, and past the last one whoever writes a block packs one.
+const BEHIND: u64 = 4;
+const WAITING: u64 = 32;
 
 /// Bits a four-byte cell keeps: a character below 256, palette colors, six attributes.
 const NARROW: u64 = 0xff | 0x3_ffff << 24 | 0x3f << 53;
@@ -29,17 +34,49 @@ const HALVES: u64 = 1;
 const WORDS: u64 = 2;
 
 type Words = Box<[u64]>;
-type Slot = Arc<OnceLock<Box<[u8]>>>;
+
+/// What goes to the other thread.
+struct Job {
+    words: Words,
+    used: usize,
+    /// See `History::rows`, without the places.
+    rows: Box<[u32]>,
+    /// Somebody is at it.
+    taken: AtomicBool,
+    packed: OnceLock<Packed>,
+}
+
+#[derive(Clone, Default)]
+struct Packed {
+    words: Box<[u8]>,
+    rows: Box<[u8]>,
+}
+
+impl Packed {
+    fn len(&self) -> usize {
+        self.words.len() + self.rows.len()
+    }
+}
 
 enum Data {
     Loose(Words),
     /// Being packed.
-    Waiting(Arc<Words>, Slot),
-    Packed(Box<[u8]>),
+    Waiting(Arc<Job>),
+    Packed(Packed),
+}
+
+/// A packed block that is being read.
+struct Open {
+    number: u64,
+    words: Words,
+    rows: Vec<u64>,
 }
 
 struct Block {
     data: Data,
+    /// Once it is handed over: its first line, counting from the very first, and how many it has.
+    line: u64,
+    lines: usize,
     /// May have cells whose look is in `Tables`.
     rare: bool,
     /// The longest line, and whether any goes on in the next.
@@ -52,7 +89,10 @@ pub struct History {
     /// Nothing is packed.
     plain: bool,
     /// 0..16 cells, 16..18 width, 18 wrapped, 19.. first word, counting from the very first.
+    /// Packed blocks have those of their own lines; this is the rest.
     rows: VecDeque<u64>,
+    /// How many that is: lines in packed blocks.
+    deep: usize,
     blocks: VecDeque<Block>,
     /// Number of `blocks[0]`.
     first: u64,
@@ -62,15 +102,22 @@ pub struct History {
     /// Number of the first block that is loose, and of the first that is not packed yet.
     loose: u64,
     waiting: u64,
+    /// And of the first that the helpers were not told about.
+    helped: u64,
     /// Bytes of those that are.
     packed: usize,
+    /// Bytes let go since the system got any back.
+    freed: usize,
+    /// The computer is short of memory, and when that was last looked at.
+    scarce: bool,
+    looked: Option<Instant>,
     /// For the block that comes next: see there.
     wraps: bool,
     /// Lines that commands start on, counting from the very first line, and how many are gone.
     starts: VecDeque<u64>,
     gone: u64,
     /// The packed block that was read last.
-    open: RefCell<Option<(u64, Words)>>,
+    open: RefCell<Option<Open>>,
 }
 
 fn bytes(words: &[u64]) -> &[u8] {
@@ -78,44 +125,84 @@ fn bytes(words: &[u64]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words)) }
 }
 
-fn pack(words: &[u64]) -> Box<[u8]> {
-    lz4_flex::block::compress(bytes(words)).into_boxed_slice()
+thread_local! {
+    static PACK: RefCell<Compressor<'static>> = RefCell::new(Compressor::new(1).unwrap_or_default());
+    static UNPACK: RefCell<Decompressor<'static>> = RefCell::new(Decompressor::new().unwrap_or_default());
 }
 
-fn unpack(packed: &[u8], words: &mut [u64]) {
-    // SAFETY: as above, and any bytes make a number.
-    let out = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), size_of_val(words)) };
-    let n = lz4_flex::block::decompress_into(packed, out);
-    debug_assert_eq!(n.ok(), Some(BLOCK * 8));
+fn squeeze(data: &[u8]) -> Box<[u8]> {
+    PACK.with_borrow_mut(|c| c.compress(data)).map(Vec::into_boxed_slice).unwrap_or_default()
 }
 
-type Jobs = Option<Mutex<Sender<(Arc<Words>, Slot)>>>;
+fn pack(job: &Job) -> Packed {
+    // Like goes with like: all low bytes of the lengths, then the high ones, then the rest.
+    let rows: Vec<u8> = (0..3).flat_map(|i| job.rows.iter().map(move |r| (r >> (i * 8)) as u8)).collect();
+    Packed { words: squeeze(bytes(&job.words[..job.used])), rows: squeeze(&rows) }
+}
+
+/// What `pack` packed. The places of the lines count from `first`.
+fn unpack(packed: &Packed, lines: usize, first: u64, words: &mut [u64], rows: &mut Vec<u64>) {
+    UNPACK.with_borrow_mut(|d| {
+        // SAFETY: as above, and any bytes make a number.
+        let out = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), size_of_val(words)) };
+        let _ok = d.decompress_to_buffer(&packed.words, out);
+        debug_assert!(_ok.is_ok());
+        let mut planes = vec![0; lines * 3];
+        let _ok = d.decompress_to_buffer(&packed.rows, &mut planes);
+        debug_assert_eq!(_ok.ok(), Some(lines * 3));
+        rows.clear();
+        let mut place = first;
+        rows.extend((0..lines).map(|i| {
+            let entry = (0..3).fold(0, |e, k| e | (planes[i + k * lines] as u64) << (k * 8));
+            let row = entry | place << 19;
+            place += self::words(entry) as u64;
+            row
+        }));
+    })
+}
+
+/// What is dropped in the meantime is gone at once, no matter how long the queue is.
+type Jobs = Option<Sender<Weak<Job>>>;
 /// The thread that packs, for all terminals. One is enough for a program's output, and several that
 /// take turns make whoever writes it 10 % slower.
-static PACKER: LazyLock<Jobs> = LazyLock::new(|| packers(1));
-/// More of them, for when it falls behind: resizing moves everything at once.
-static HELPERS: LazyLock<Jobs> = LazyLock::new(|| packers(std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 3)));
+static PACKER: LazyLock<Jobs> = LazyLock::new(|| packers(1, true));
+/// More of them, for when it falls behind: resizing moves everything at once, and when all
+/// processors are busy, the one above gets next to nothing done.
+static HELPERS: LazyLock<Jobs> = LazyLock::new(|| packers(std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 3), false));
 
 /// None if they did not start.
-fn packers(n: usize) -> Jobs {
-    let (to, from) = channel::<(Arc<Words>, Slot)>();
+fn packers(n: usize, last: bool) -> Jobs {
+    let (to, from) = channel::<Weak<Job>>();
     let from = Arc::new(Mutex::new(from));
     let started = (0..n).filter(|_| {
         let from = from.clone();
         let next = move || from.lock().unwrap_or_else(|e| e.into_inner()).recv();
         let work = move || {
-            while let Ok((words, slot)) = next() {
-                // Unless it is forgotten already, or was done by who needed it.
-                if Arc::strong_count(&slot) > 1 && slot.get().is_none() {
-                    let packed = pack(&words);
-                    drop(words); // first, so that whoever sees the result can have them back
-                    let _ = slot.set(packed);
+            if last {
+                yield_to_others();
+            }
+            while let Ok(job) = next() {
+                if let Some(job) = job.upgrade().filter(|j| !j.taken.swap(true, Relaxed)) {
+                    let _ = job.packed.set(pack(&job));
                 }
             }
         };
         std::thread::Builder::new().name("history".into()).stack_size(256 << 10).spawn(work).is_ok()
     });
-    (started.count() > 0).then(|| Mutex::new(to))
+    (started.count() > 0).then_some(to)
+}
+
+/// This thread gets out of the way of everything else, like somebody's compiler.
+fn yield_to_others() {
+    // SAFETY: plain numbers. On Linux, this is about the thread and not the process.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
 }
 
 fn at(row: u64) -> u64 {
@@ -131,6 +218,15 @@ fn words(row: u64) -> usize {
         (n, HALVES) => n.div_ceil(2),
         (n, _) => n,
     }
+}
+
+/// Most that commands may take of a computer that is short of memory: others need it more.
+const SCARCE: usize = 32 << 20;
+
+/// Whether less than an eighth of all memory is left, by what Linux says in /proc/meminfo.
+fn is_scarce(meminfo: &str) -> bool {
+    let of = |name| meminfo.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok());
+    matches!((of("MemAvailable:"), of("MemTotal:")), (Some(left), Some(all)) if left < all / 8)
 }
 
 /// How much to keep.
@@ -150,7 +246,12 @@ impl History {
     }
 
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.deep + self.rows.len()
+    }
+
+    /// Number of the first line in `rows`, counting from the very first.
+    fn near(&self) -> u64 {
+        self.gone + self.deep as u64
     }
 
     /// Bytes set aside for lines.
@@ -160,7 +261,7 @@ impl History {
 
     /// A command starts on the line that is pushed next.
     pub fn start(&mut self) {
-        let line = self.gone + self.rows.len() as u64;
+        let line = self.gone + self.len() as u64;
         if self.starts.back() != Some(&line) {
             self.starts.push_back(line);
         }
@@ -179,78 +280,131 @@ impl History {
     /// wait for all of them.
     #[cold]
     fn pack_old(&mut self, keep: usize) {
+        if self.bytes() > SCARCE && self.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.scarce = std::fs::read_to_string("/proc/meminfo").is_ok_and(|s| is_scarce(&s));
+            self.looked = Some(Instant::now());
+        }
         while self.loose + (keep as u64) < self.first + self.blocks.len() as u64 {
+            // The lines that are neither packed nor in a block before this one.
+            let end = (self.loose + 1) * BLOCK as u64;
+            let from = self.rows.partition_point(|r| at(*r) < self.loose * BLOCK as u64);
+            let to = self.rows.partition_point(|r| at(*r) < end);
+            let rows: Box<[u32]> = self.rows.range(from..to).map(|r| *r as u32 & 0x7ffff).collect();
+            // Its oldest lines may be gone, and what is left starts later.
+            let start = self.rows.get(from).map_or(0, |r| at(*r) as usize % BLOCK);
+            let used = start + rows.iter().map(|r| words(*r as u64)).sum::<usize>();
+            let near = self.near();
             let b = &mut self.blocks[(self.loose - self.first) as usize];
+            (b.line, b.lines) = (near + from as u64, rows.len());
             if let Data::Loose(words) = &mut b.data {
-                let (words, slot) = (Arc::new(std::mem::take(words)), Slot::default());
-                let behind = self.loose - self.waiting >= WAITING as u64 / 2;
-                if let Some(to) = if behind { &*HELPERS } else { &*PACKER } {
-                    let _ = to.lock().unwrap_or_else(|e| e.into_inner()).send((words.clone(), slot.clone()));
+                if start > 0 {
+                    words.copy_within(start..used, 0);
                 }
-                b.data = Data::Waiting(words, slot);
+                let (taken, packed) = Default::default();
+                let job = Arc::new(Job { words: std::mem::take(words), used: used - start, rows, taken, packed });
+                if let Some(to) = &*PACKER {
+                    let _ = to.send(Arc::downgrade(&job));
+                }
+                b.data = Data::Waiting(job);
+            }
+            if start > 0 {
+                self.rows.range_mut(from..to).for_each(|r| *r -= (start as u64) << 19);
             }
             self.loose += 1;
         }
-        while self.waiting < self.loose {
-            let b = &mut self.blocks[(self.waiting - self.first) as usize];
-            if let Data::Waiting(words, slot) = &mut b.data {
-                if slot.get().is_none() {
-                    if keep > 0 && self.loose - self.waiting <= WAITING as u64 && PACKER.is_some() {
-                        break;
-                    }
-                    let _ = slot.set(pack(words));
+        if self.loose - self.waiting >= BEHIND && let Some(to) = &*HELPERS {
+            for number in self.helped.max(self.waiting)..self.loose {
+                if let Data::Waiting(job) = &self.blocks[(number - self.first) as usize].data {
+                    let _ = to.send(Arc::downgrade(job));
                 }
-                // The other thread lets go of the words just before or after, so they may not be ours alone.
-                let packed = match Arc::get_mut(slot) {
-                    Some(s) => s.take().unwrap_or_default(),
-                    None => slot.get().cloned().unwrap_or_default(),
-                };
-                let words = std::mem::take(words);
-                self.packed += packed.len();
-                b.data = Data::Packed(packed);
-                self.spare.extend(Arc::try_unwrap(words).ok().filter(|_| self.spare.len() < SPARE));
             }
-            self.waiting += 1;
+            self.helped = self.loose;
         }
+        while self.waiting < self.loose {
+            if let Data::Waiting(job) = &self.blocks[(self.waiting - self.first) as usize].data
+                && job.packed.get().is_none()
+                && keep > 0
+                && self.loose - self.waiting <= WAITING
+                && PACKER.is_some()
+            {
+                break;
+            }
+            self.settle();
+        }
+    }
+
+    /// The oldest block that waits is packed from now on, here if need be.
+    fn settle(&mut self) {
+        let b = &mut self.blocks[(self.waiting - self.first) as usize];
+        if let Data::Waiting(job) = &b.data {
+            let job = job.clone();
+            if job.packed.get().is_none() && (!job.taken.swap(true, Relaxed) || self.loose - self.waiting > WAITING) {
+                // If somebody is at it already, they may not get the time to finish.
+                let _ = job.packed.set(pack(&job));
+            }
+            b.data = Data::Packed(Packed::default());
+            let packed = match Arc::try_unwrap(job) {
+                Ok(mut job) => {
+                    if self.spare.len() < SPARE {
+                        self.spare.push(job.words);
+                    }
+                    job.packed.take().unwrap_or_default()
+                }
+                // The other thread lets go of it just after, or is still at it.
+                Err(job) => job.packed.get_or_init(|| pack(&job)).clone(),
+            };
+            self.packed += packed.len();
+            b.data = Data::Packed(packed);
+            let end = b.line + b.lines as u64;
+            let lines = (end - self.near()) as usize;
+            self.rows.drain(..lines);
+            self.deep += lines;
+        }
+        self.waiting += 1;
     }
 
     /// Move the oldest lines of `old` here as they are, a block at a time, for as long as they fit
     /// into `cols` and do not wrap, and at most `most` of them. Returns how many.
     pub fn adopt(&mut self, old: &mut History, cols: usize, most: usize) -> usize {
         let mut lines = 0;
-        while let (Some(b), Some(&row)) = (old.blocks.front(), old.rows.front()) {
-            // Only whole blocks, and none that is still written to.
-            if b.wraps || b.widest > cols || old.loose == old.first || at(row) != old.first * BLOCK as u64 {
-                break;
-            }
-            let end = (old.first + 1) * BLOCK as u64;
-            let n = old.rows.partition_point(|r| at(*r) < end);
+        // Only whole blocks, and none that is still written to.
+        while let Some(b) = old.blocks.front().filter(|b| !b.wraps && b.widest <= cols && old.loose > old.first && b.line == old.gone) {
+            let n = b.lines;
             if lines + n > most {
                 break;
             }
+            if old.waiting == old.first {
+                old.settle();
+            }
             self.pack_old(0);
+            if !self.rows.is_empty() {
+                break; // blanks at the start of a block that is not there yet
+            }
             self.end = self.end.next_multiple_of(BLOCK as u64);
             let number = self.end / BLOCK as u64;
             if self.blocks.is_empty() {
                 (self.first, self.loose, self.waiting) = (number, number, number);
             }
-            let before = self.gone + self.rows.len() as u64;
             while let Some(line) = old.starts.pop_front_if(|l| *l < old.gone + n as u64) {
-                self.starts.push_back(line - old.gone + before);
+                self.starts.push_back(line - old.gone + self.near());
             }
-            self.rows.extend(old.rows.drain(..n).map(|r| r & 0x7ffff | (at(r) % BLOCK as u64 + self.end) << 19));
-            old.gone += n as u64;
-            lines += n;
-            let Some(b) = old.blocks.pop_front() else { break };
+            let Some(mut b) = old.blocks.pop_front() else { break };
             if let Data::Packed(p) = &b.data {
                 old.packed -= p.len();
                 self.packed += p.len();
             }
+            b.line = self.near();
             self.blocks.push_back(b);
+            self.deep += n;
             self.end += BLOCK as u64;
             self.loose += 1;
+            self.waiting += 1;
+            lines += n;
+            old.gone += n as u64;
+            old.deep -= n;
             old.first += 1;
-            old.waiting = old.waiting.max(old.first);
+            old.open.take();
+            self.open.take();
         }
         lines
     }
@@ -261,11 +415,16 @@ impl History {
         if last <= self.loose && let Some(b) = self.blocks.back_mut() {
             let mut words = vec![0; BLOCK].into_boxed_slice();
             match &b.data {
-                Data::Loose(_) => {}
-                Data::Waiting(w, _) => words.copy_from_slice(w),
+                Data::Loose(w) => words.copy_from_slice(w),
+                Data::Waiting(job) => words.copy_from_slice(&job.words),
                 Data::Packed(p) => {
-                    unpack(p, &mut words);
+                    let mut rows = vec![];
+                    unpack(p, b.lines, (last - 1) * BLOCK as u64, &mut words, &mut rows);
                     self.packed -= p.len();
+                    let from = b.line.max(self.gone);
+                    rows.drain(..((from - b.line) as usize).min(b.lines)).for_each(drop);
+                    rows.into_iter().rev().for_each(|r| self.rows.push_front(r));
+                    self.deep = (from - self.gone) as usize;
                 }
             }
             b.data = Data::Loose(words);
@@ -295,7 +454,7 @@ impl History {
         let block = (self.end / BLOCK as u64 - self.first) as usize;
         if block == self.blocks.len() {
             let words = self.spare.pop().unwrap_or_else(|| vec![0; BLOCK].into_boxed_slice());
-            self.blocks.push_back(Block { data: Data::Loose(words), rare: false, widest: 0, wraps: std::mem::take(&mut self.wraps) });
+            self.blocks.push_back(Block { data: Data::Loose(words), line: 0, lines: 0, rare: false, widest: 0, wraps: std::mem::take(&mut self.wraps) });
             if self.blocks.len() > LOOSE && !self.plain {
                 self.pack_old(LOOSE);
             }
@@ -312,18 +471,26 @@ impl History {
 
     /// Move the oldest line of `old` here as it is, if it fits into `cols` and does not go on.
     pub fn carry(&mut self, old: &mut History, cols: usize) -> bool {
-        let Some(&row) = old.rows.front().filter(|r| **r >> 18 & 1 == 0 && cells(**r) <= cols) else { return false };
-        if old.starts_at(0) {
-            self.start();
+        if old.len() == 0 {
+            return false;
         }
-        let rare = words(row) > 0 && old.blocks[(at(row) / BLOCK as u64 - old.first) as usize].rare;
-        old.with(row, |data| {
+        let start = old.starts_at(0);
+        let carried = old.with(0, |row, rare, data| {
+            if row >> 18 & 1 != 0 || cells(row) > cols {
+                return false;
+            }
+            if start {
+                self.start();
+            }
             if let Some(out) = self.place(row & 0x7ffff, cells(row), if rare { TABLE } else { 0 }) {
                 out.copy_from_slice(data);
             }
+            true
         });
-        old.pop_oldest();
-        true
+        if carried {
+            old.pop_oldest();
+        }
+        carried
     }
 
     pub fn push(&mut self, mut row: &[Cell], wrapped: bool) {
@@ -369,29 +536,44 @@ impl History {
         }
     }
 
-    fn with<T>(&self, row: u64, f: impl FnOnce(&[u64]) -> T) -> T {
-        let size = words(row);
-        if size == 0 {
-            return f(&[]);
+    /// The block that line `i` is in, if that is packed.
+    fn packed_at(&self, i: usize) -> Option<usize> {
+        if i >= self.deep {
+            return None;
         }
-        let (number, from) = (at(row) / BLOCK as u64, at(row) as usize % BLOCK);
-        match &self.blocks[(number - self.first) as usize].data {
-            Data::Loose(w) => f(&w[from..][..size]),
-            Data::Waiting(w, _) => f(&w[from..][..size]),
-            Data::Packed(p) => {
-                let mut open = self.open.borrow_mut();
-                let (n, words) = open.get_or_insert_with(|| (u64::MAX, vec![0; BLOCK].into_boxed_slice()));
-                if *n != number {
-                    unpack(p, words);
-                    *n = number;
-                }
-                f(&words[from..][..size])
-            }
+        let line = self.gone + i as u64;
+        let (mut from, mut to) = (0, (self.waiting - self.first) as usize);
+        while to - from > 1 {
+            let middle = (from + to) / 2;
+            if self.blocks[middle].line <= line { from = middle } else { to = middle }
         }
+        Some(from)
     }
 
-    fn read(&self, row: u64, out: &mut Vec<Cell>) -> bool {
-        self.with(row, |data| Self::decode(row, data, out))
+    /// Line `i`, whether its block has rare cells, and its words.
+    fn with<T>(&self, i: usize, f: impl FnOnce(u64, bool, &[u64]) -> T) -> T {
+        let Some(block) = self.packed_at(i) else {
+            let row = self.rows[i - self.deep];
+            if words(row) == 0 {
+                return f(row, false, &[]);
+            }
+            let b = &self.blocks[(at(row) / BLOCK as u64 - self.first) as usize];
+            let all: &[u64] = match &b.data {
+                Data::Loose(w) => w,
+                Data::Waiting(job) => &job.words,
+                Data::Packed(_) => unreachable!("its lines are not in `rows`"),
+            };
+            return f(row, b.rare, &all[at(row) as usize % BLOCK..][..words(row)]);
+        };
+        let (b, number) = (&self.blocks[block], self.first + block as u64);
+        let mut open = self.open.borrow_mut();
+        let open = open.get_or_insert_with(|| Open { number: u64::MAX, words: vec![0; BLOCK].into_boxed_slice(), rows: vec![] });
+        if open.number != number && let Data::Packed(p) = &b.data {
+            unpack(p, b.lines, number * BLOCK as u64, &mut open.words, &mut open.rows);
+            open.number = number;
+        }
+        let row = open.rows[(self.gone + i as u64 - b.line) as usize];
+        f(row, b.rare, if words(row) == 0 { &[] } else { &open.words[at(row) as usize % BLOCK..][..words(row)] })
     }
 
     fn decode(row: u64, data: &[u64], out: &mut Vec<Cell>) -> bool {
@@ -410,46 +592,82 @@ impl History {
 
     /// Line `i`, counting from the oldest, without the blanks at its end. Says if it wrapped.
     pub fn get(&self, i: usize, out: &mut Vec<Cell>) -> bool {
-        self.read(self.rows[i], out)
+        self.with(i, |row, _, data| Self::decode(row, data, out))
     }
 
     pub fn wrapped(&self, i: usize) -> bool {
-        self.rows[i] >> 18 & 1 != 0
+        self.with(i, |row, _, _| row >> 18 & 1 != 0)
     }
 
+    #[inline]
     pub fn pop_oldest(&mut self) {
-        if self.rows.pop_front().is_some() {
+        if self.deep > 0 {
+            self.deep -= 1;
+            self.gone += 1;
+        } else if self.rows.pop_front().is_some() {
             self.gone += 1;
         }
-        while self.starts.front().is_some_and(|l| *l < self.gone) {
+        if self.starts.front().is_some_and(|l| *l < self.gone) {
             self.starts.pop_front();
         }
-        let keep = self.rows.front().map_or(self.end, |r| at(*r)) / BLOCK as u64;
+        // The number of the block that the oldest line is in now.
+        let done = match self.deep > 0 {
+            true => self.blocks.front().is_some_and(|b| b.line + b.lines as u64 <= self.gone),
+            false => self.rows.front().map_or(self.end, |r| at(*r)) / BLOCK as u64 > self.first,
+        };
+        if done {
+            self.drop_blocks();
+        }
+    }
+
+    #[cold]
+    fn drop_blocks(&mut self) {
+        let keep = match self.packed_at(0) {
+            Some(block) => self.first + block as u64,
+            None => self.rows.front().map_or(self.end, |r| at(*r)) / BLOCK as u64,
+        };
         while self.first < keep && !self.blocks.is_empty() {
             match self.blocks.pop_front().map(|b| b.data) {
                 Some(Data::Loose(w)) if self.spare.len() < SPARE => self.spare.push(w),
-                Some(Data::Packed(p)) => self.packed -= p.len(),
+                Some(Data::Packed(p)) => {
+                    self.packed -= p.len();
+                    self.freed += p.len();
+                }
                 _ => {}
             }
             self.first += 1;
             self.loose = self.loose.max(self.first);
             self.waiting = self.waiting.max(self.first);
         }
+        self.give_back(16 << 20);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn too_much(&self, keep: Keep) -> bool {
+        self.bytes() > if self.scarce { keep.bytes.min(SCARCE) } else { keep.bytes }
     }
 
     /// Forget the oldest lines past `keep.lines`, but not of the last commands, unless all of it
     /// gets too big.
     #[inline]
     pub fn trim(&mut self, keep: Keep) {
-        while self.rows.len() > keep.lines && (!self.recent(0, keep.commands) || self.bytes() > keep.bytes) {
+        while self.len() > keep.lines && (!self.recent(0, keep.commands) || self.too_much(keep)) {
             self.pop_oldest();
         }
     }
 
     pub fn pop_newest(&mut self, out: &mut Vec<Cell>) -> Option<bool> {
+        if self.rows.is_empty() {
+            // Nothing is left of the blocks that are not packed. Have the lines of the last one that is.
+            while self.blocks.back().is_some_and(|b| !matches!(b.data, Data::Packed(_))) {
+                self.blocks.pop_back();
+            }
+            self.loosen_last();
+        }
+        let wrapped = self.len().checked_sub(1).map(|last| self.get(last, out))?;
         let row = self.rows.pop_back()?;
-        let wrapped = self.read(row, out);
-        if self.starts.back() == Some(&(self.gone + self.rows.len() as u64)) {
+        if self.starts.back() == Some(&(self.gone + self.len() as u64)) {
             self.starts.pop_back();
         }
         self.end = at(row);
@@ -464,20 +682,43 @@ impl History {
         Some(wrapped)
     }
 
+    /// Memory that was let go is the system's again, if it is more than `least`. Otherwise the
+    /// allocator holds on to it.
+    pub fn give_back(&mut self, least: usize) {
+        if self.freed > least {
+            self.freed = 0;
+            // SAFETY: always is.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
+        let freed = self.packed;
         *self = History { plain: self.plain, ..History::default() };
+        self.freed = freed;
+        self.give_back(1 << 20);
     }
 
     pub(crate) fn mark(&self, used: &mut Used) {
-        for &row in &self.rows {
-            if words(row) == 0 || !self.blocks[(at(row) / BLOCK as u64 - self.first) as usize].rare {
+        let (mut i, lines) = (0, self.len());
+        while i < lines {
+            if let Some(block) = self.packed_at(i)
+                && let b = &self.blocks[block]
+                && !b.rare
+            {
+                i = (b.line + b.lines as u64 - self.gone) as usize;
                 continue;
             }
-            self.with(row, |data| match row >> 16 & 3 {
+            self.with(i, |row, rare, data| match row >> 16 & 3 {
+                _ if !rare => {}
                 BYTES => data.iter().take(1).for_each(|w| used.see(Cell(*w))),
                 HALVES => {}
                 _ => data.iter().for_each(|w| used.see(Cell(*w))),
             });
+            i += 1;
         }
     }
 }
@@ -563,6 +804,31 @@ mod tests {
     }
 
     #[test]
+    fn others_need_the_memory_more() {
+        assert!(!is_scarce("MemTotal: 800 kB\nMemFree: 1 kB\nMemAvailable: 100 kB\n"));
+        assert!(is_scarce("MemTotal: 800 kB\nMemFree: 1 kB\nMemAvailable: 99 kB\n"));
+        assert!(!is_scarce("something else"));
+        let keep = Keep { lines: 100, commands: 2, bytes: 1 << 30 };
+        let (mut h, mut n) = (History::new(keep), 1u64);
+        // Nothing that packs well.
+        while h.bytes() < 40 << 20 {
+            let row: Vec<Cell> = (0..100)
+                .map(|_| {
+                    n = n.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    Cell::new((33 + (n >> 40) as u8 % 90) as char, 0)
+                })
+                .collect();
+            h.push(&row, false);
+        }
+        (h.scarce, h.looked) = (false, Some(Instant::now()));
+        h.trim(keep);
+        assert!(h.bytes() >= 40 << 20);
+        h.scarce = true;
+        h.trim(keep);
+        assert!(h.bytes() <= SCARCE && h.len() > 10_000, "{} {}", h.bytes(), h.len());
+    }
+
+    #[test]
     fn a_number_of_lines_is_not_packed() {
         let text = [Cell::new('x', 0); 90];
         for (commands, packs) in [(0, false), (1, true)] {
@@ -592,5 +858,71 @@ mod tests {
         assert_eq!(h.len(), 100);
         run(&mut h, 2_000_000); // too much even so
         assert!(h.len() > 20_000 && h.bytes() <= keep.bytes, "{} {}", h.len(), h.bytes());
+    }
+
+    /// Everything that can be done to a history, in any order, next to a list that is easy to get right.
+    #[test]
+    fn whatever_is_done_the_lines_stay_the_same() {
+        let mut seed = 7u64;
+        let mut random = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let (mut h, mut all, mut out) = (History::default(), VecDeque::<(Vec<Cell>, bool, bool)>::new(), vec![]);
+        for step in 0..3000 {
+            match random(12) {
+                0..6 => {
+                    let (n, longest, blank) = (random(3000), 1 + random(300), 1 + random(4));
+                    for i in 0..n {
+                        let len = if random(blank) > 0 { 0 } else { random(longest) };
+                        let color = [0, 5 << 24, 300 << 24][random(3)];
+                        let mut row: Vec<Cell> = (0..len).map(|c| Cell::new((b'a' + (c * i % 26) as u8) as char, color * (c as u64 % 2))).collect();
+                        row.extend((len > 0).then(|| Cell::new('.', 0)));
+                        let (wrapped, start) = (random(9) == 0, random(500) == 0);
+                        if start {
+                            h.start();
+                        }
+                        h.push(&row, wrapped);
+                        all.push_back((row, wrapped, start));
+                    }
+                }
+                6 | 7 => (0..random(6000)).for_each(|_| (h.pop_oldest(), all.pop_front()).0),
+                8 => {
+                    for _ in 0..random(5000) {
+                        let want = all.pop_back();
+                        assert_eq!(h.pop_newest(&mut out), want.as_ref().map(|w| w.1), "step {step}");
+                        assert!(want.is_none_or(|w| w.0 == out), "step {step}");
+                    }
+                }
+                9 => h.pack_old(1 + random(3)),
+                10 if random(4) == 0 => {
+                    // As resizing does.
+                    let (mut old, cols) = (std::mem::take(&mut h), 1 + random(300));
+                    while old.len() > 0 {
+                        h.adopt(&mut old, cols, 1 + random(20_000));
+                        if old.len() > 0 && !h.carry(&mut old, cols) {
+                            let start = old.starts_at(0);
+                            let wrapped = old.get(0, &mut out);
+                            old.pop_oldest();
+                            if start {
+                                h.start();
+                            }
+                            h.push(&out, wrapped);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            assert_eq!(h.len(), all.len(), "step {step}");
+            for _ in 0..20.min(all.len()) {
+                let i = random(all.len());
+                assert_eq!((h.get(i, &mut out), h.wrapped(i), h.starts_at(i)), (all[i].1, all[i].1, all[i].2), "step {step}, line {i}");
+                assert_eq!(out, all[i].0, "step {step}, line {i}");
+            }
+        }
+        let packed: usize = h.blocks.iter().map(|b| if let Data::Packed(p) = &b.data { p.len() } else { 0 }).sum();
+        assert_eq!(packed, h.packed);
     }
 }

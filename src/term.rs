@@ -389,6 +389,7 @@ impl<L: Listener> Term<L> {
     fn start(&mut self, line: usize) {
         if !self.modes.contains(Modes::ALT_SCREEN) {
             self.side.grid.row_mut(line).start = true;
+            self.side.grid.let_go();
         }
     }
 

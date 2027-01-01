@@ -214,6 +214,17 @@ impl Grid {
         lines.max(self.keep.bytes.saturating_sub(self.history.bytes()) / (self.cols * size_of::<Cell>() + 8))
     }
 
+    /// A command starts. Those on the screen are among the last ones too, so an old one that was long
+    /// may be one too many now.
+    pub fn let_go(&mut self) {
+        if self.keep.commands > 0 {
+            let shown = self.rows.iter().filter(|r| r.start).count();
+            self.history.trim(Keep { commands: self.keep.commands.saturating_sub(shown), ..self.keep });
+            self.history.give_back(1 << 20);
+            self.offset = self.offset.min(self.history.len());
+        }
+    }
+
     pub fn mark(&self, used: &mut Used) {
         self.history.mark(used);
         for line in 0..self.lines {

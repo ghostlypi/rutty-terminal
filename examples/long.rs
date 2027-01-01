@@ -10,7 +10,9 @@ fn memory() -> f64 {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let text = std::fs::read(args.next().expect("a file")).expect("a file that can be read");
+    let file = std::fs::read(args.next().expect("a file")).expect("a file that can be read");
+    // As the system's terminal device does. Without, each line starts where the last one ended.
+    let text = file.split_inclusive(|b| *b == b'\n').flat_map(|l| [l.strip_suffix(b"\n").unwrap_or(l), if l.ends_with(b"\n") { b"\r\n" } else { b"" }].concat()).collect::<Vec<u8>>();
     let times = args.next().and_then(|n| n.parse().ok()).unwrap_or(1);
     for commands in [0, 5] {
         let before = memory();

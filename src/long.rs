@@ -56,6 +56,19 @@ fn keeps_the_last_commands_whole() {
 }
 
 #[test]
+fn commands_on_the_screen_count_too() {
+    for marks in [true, false] {
+        let (mut t, mut p) = term(SMALL, 20, 40);
+        command(&mut t, &mut p, marks, "long", 1000);
+        command(&mut t, &mut p, marks, "a", 1);
+        assert!(t.history() > 900, "marks: {marks}");
+        command(&mut t, &mut p, marks, "b", 1);
+        // And what came since.
+        assert!(t.history() <= 52, "marks: {marks}, {}", t.history());
+    }
+}
+
+#[test]
 fn a_reader_knows_how_much_room_is_left() {
     let (mut t, mut p) = term(SMALL, 5, 40);
     command(&mut t, &mut p, true, "a", 500);
