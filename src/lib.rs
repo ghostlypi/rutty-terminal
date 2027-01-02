@@ -15,6 +15,7 @@ mod long;
 
 pub use cell::{Cell, Color, Style, attr};
 pub use errors::{Errors, Number};
+pub use history::{in_use, lax};
 pub use parser::Parser;
 pub use pty::{Child, Command, FairMutex, Input, Sender, Tap, at_shell, run, spawn};
 pub use select::{Kind, Point, Selection, Span};

@@ -51,7 +51,7 @@ pub struct Parser {
 
 /// Length of the printable ASCII at the start of `b`.
 #[inline]
-fn printable(b: &[u8]) -> usize {
+pub(crate) fn printable(b: &[u8]) -> usize {
     let mut n = 0;
     for chunk in b.chunks_exact(16) {
         if !chunk.iter().fold(true, |all, b| all & (b.wrapping_sub(0x20) < 0x5f)) {
@@ -62,7 +62,7 @@ fn printable(b: &[u8]) -> usize {
     n + b[n..].iter().take_while(|b| b.wrapping_sub(0x20) < 0x5f).count()
 }
 
-enum Utf8 {
+pub(crate) enum Utf8 {
     Char(char, usize),
     /// Bytes that are no character.
     Bad(usize),
@@ -72,17 +72,18 @@ enum Utf8 {
 
 /// The character at the start of `b`, which is not ASCII.
 #[inline]
-fn decode(b: &[u8]) -> Utf8 {
+pub(crate) fn decode(b: &[u8]) -> Utf8 {
     let tail = |i: usize| b.get(i).filter(|c| **c & 0xc0 == 0x80).map(|c| (*c & 0x3f) as u32);
     let c = match b[0] {
         0xc2..=0xdf => tail(1).map(|x| ((b[0] as u32 & 0x1f) << 6 | x, 2)),
         0xe0..=0xef => tail(1).zip(tail(2)).map(|(x, y)| ((b[0] as u32 & 0xf) << 12 | x << 6 | y, 3)).filter(|c| c.0 >= 0x800),
+        0xf0..=0xf4 => tail(1).zip(tail(2)).zip(tail(3)).map(|((x, y), z)| ((b[0] as u32 & 7) << 18 | x << 12 | y << 6 | z, 4)).filter(|c| c.0 >= 0x10000),
         _ => None,
     };
     if let Some((c, n)) = c.and_then(|(c, n)| Some((char::from_u32(c)?, n))) {
         return Utf8::Char(c, n);
     }
-    // Four bytes, or something wrong.
+    // Something wrong, or cut off.
     let b = &b[..b.len().min(4)];
     let (good, e) = match std::str::from_utf8(b) {
         Ok(_) => (b.len(), None),
@@ -252,30 +253,37 @@ impl Parser {
                     i += 1;
                 }
                 0x7f => i += 1,
-                _ => match decode(&b[i..]) {
-                    Utf8::Char(c, n) => {
-                        // C1 controls do nothing in UTF-8.
-                        if c >= '\u{a0}' {
-                            term.print(c);
-                        }
-                        i += n;
-                    }
-                    Utf8::Bad(n) => {
-                        if n > 1 || c > 0x9f {
-                            term.print('\u{fffd}');
-                        }
-                        i += n;
-                    }
-                    Utf8::Short => {
-                        let n = b.len() - i;
-                        self.partial[..n].copy_from_slice(&b[i..]);
-                        self.n_partial = n;
-                        return b.len();
-                    }
+                _ => match term.simple(&b[i..]) {
+                    0 => i += self.single(term, &b[i..]),
+                    n => i += n,
                 },
             }
         }
         i
+    }
+
+    /// One character that is not ASCII, or what is none.
+    fn single<L: Listener>(&mut self, term: &mut Term<L>, b: &[u8]) -> usize {
+        match decode(b) {
+            Utf8::Char(c, n) => {
+                // C1 controls do nothing in UTF-8.
+                if c >= '\u{a0}' {
+                    term.print(c);
+                }
+                n
+            }
+            Utf8::Bad(n) => {
+                if n > 1 || b[0] > 0x9f {
+                    term.print('\u{fffd}');
+                }
+                n
+            }
+            Utf8::Short => {
+                self.partial[..b.len()].copy_from_slice(b);
+                self.n_partial = b.len();
+                b.len()
+            }
+        }
     }
 
     /// Finish a character that began in the last read.
@@ -289,7 +297,9 @@ impl Parser {
                 Utf8::Short => {}
                 Utf8::Char(c, n) => {
                     self.n_partial = 0;
-                    term.print(c);
+                    if c >= '\u{a0}' {
+                        term.print(c);
+                    }
                     return n - had;
                 }
                 Utf8::Bad(n) => {

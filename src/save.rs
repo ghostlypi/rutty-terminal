@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex};
 
 /// Changes whenever what is written does. What older ones wrote must stay readable.
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 
 #[derive(Default)]
 pub struct Out(pub Vec<u8>);
@@ -93,6 +93,7 @@ impl<'a> In<'a> {
 
 const PAGE: u64 = 4096;
 const MAGIC: u64 = 0x7275_7474_7976_6c74;
+const NOTE: u64 = 0x7275_7474_796e_6f74;
 /// Freed memory goes back in pieces of at least this.
 const PIECE: u64 = 256 << 10;
 
@@ -105,6 +106,11 @@ pub struct Vault {
     hole: Mutex<(u64, u64)>,
     /// It belongs to somebody else now.
     given: AtomicBool,
+    /// What the newest state may still need, although we do not.
+    late: Mutex<Vec<(u64, u64)>>,
+    /// What came after the state that we opened it with, and what is needed of that.
+    after: Mutex<Option<(u64, u64)>>,
+    found: Mutex<Vec<(u64, u64)>>,
     /// The newest state, and how many there have been.
     state: Mutex<(Option<(u64, u64)>, u64)>,
 }
@@ -114,12 +120,25 @@ pub struct Extent {
     vault: Option<Arc<Vault>>,
     pub at: u64,
     pub len: u64,
+    /// It is mentioned in what is saved, and has nothing else there that would do instead.
+    long: bool,
+}
+
+impl Extent {
+    /// Once dropped, it stays until a state is saved that does without it.
+    pub(crate) fn for_long(mut self) -> Extent {
+        self.long = true;
+        self
+    }
 }
 
 impl Drop for Extent {
     fn drop(&mut self) {
         if let Some(v) = self.vault.take() {
-            v.free(self.at, self.at + self.len);
+            match self.long {
+                true => v.late.lock().unwrap().push((self.at, self.at + self.len)),
+                false => v.free(self.at, self.at + self.len),
+            }
         }
     }
 }
@@ -135,7 +154,7 @@ impl Vault {
             }
             File::from_raw_fd(fd)
         };
-        Ok(Arc::new(Vault { file, end: PAGE.into(), hole: Mutex::default(), given: false.into(), state: Mutex::default() }))
+        Ok(Arc::new(Vault { file, end: PAGE.into(), hole: Mutex::default(), given: false.into(), late: Mutex::default(), after: Mutex::default(), found: Mutex::default(), state: Mutex::default() }))
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -143,15 +162,14 @@ impl Vault {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    /// Somebody else's, which from now on is ours. And the newest state in it.
+    /// Somebody else's, which from now on is ours. And the newest state in it. Once that is read: `read_all`.
     pub fn open(file: File) -> Option<(Arc<Vault>, Vec<u8>)> {
         let (at, len, count) = Self::newest(&file)?;
         let mut state = vec![0; usize::try_from(len).ok()?];
         file.read_exact_at(&mut state, at).ok()?;
         let size = file.metadata().ok()?.len();
-        let v = Arc::new(Vault { file, end: size.max(at + len).into(), hole: Mutex::default(), given: false.into(), state: Mutex::default() });
-        // What came after it is not part of it. Its blocks are in it once more, not packed yet.
-        v.punch(at + len, size);
+        let v = Arc::new(Vault { file, end: size.max(at + len).into(), hole: Mutex::default(), given: false.into(), late: Mutex::default(), after: Mutex::default(), found: Mutex::default(), state: Mutex::default() });
+        *v.after.lock().unwrap() = Some((at + len, size));
         *v.state.lock().unwrap() = (Some((at, at + len)), count);
         Some((v, state))
     }
@@ -161,7 +179,7 @@ impl Vault {
         let (at, len, _) = Self::newest(&file)?;
         let mut state = vec![0; usize::try_from(len).ok()?];
         file.read_exact_at(&mut state, at).ok()?;
-        Some((Arc::new(Vault { file, end: 0.into(), hole: Mutex::default(), given: true.into(), state: Mutex::default() }), state))
+        Some((Arc::new(Vault { file, end: 0.into(), hole: Mutex::default(), given: true.into(), late: Mutex::default(), after: Mutex::default(), found: Mutex::default(), state: Mutex::default() }), state))
     }
 
     /// Where the newest state is, how long it is, and how many there were.
@@ -193,7 +211,7 @@ impl Vault {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let len = parts.iter().map(|p| p.len() as u64).sum();
-        let e = Extent { vault: Some(self.clone()), at: self.end.fetch_add(len, AcqRel), len };
+        let e = Extent { vault: Some(self.clone()), at: self.end.fetch_add(len, AcqRel), len, long: false };
         let mut at = e.at;
         for p in parts {
             self.file.write_all_at(p, at)?;
@@ -213,12 +231,74 @@ impl Vault {
         self.file.read_exact_at(out, e.at + 8)
     }
 
+    /// The beginning of it.
+    pub(crate) fn read(&self, e: &Extent, out: &mut [u8]) -> io::Result<()> {
+        self.file.read_exact_at(out, e.at + 8)
+    }
+
+    /// What was there is now at `new`, with parts of these lengths. What is saved may still name the old
+    /// place, so a note stays there until something newer is saved. The rest of it is free at once.
+    pub(crate) fn forward(&self, mut old: Extent, new: &Extent, words: usize) {
+        if old.vault.take().is_none() || self.given.load(Acquire) {
+            return;
+        }
+        let note: Vec<u8> = [NOTE, new.at, words as u64, new.len - 8 - words as u64].iter().flat_map(|n| n.to_le_bytes()).collect();
+        let (from, to) = (old.at, old.at + old.len);
+        let there = from + note.len() as u64;
+        if there < to && self.file.write_all_at(&note, from).is_ok() {
+            self.free(there, to);
+            self.late.lock().unwrap().push((from, there));
+        } else {
+            self.late.lock().unwrap().push((from, to));
+        }
+    }
+
+    /// Where a note at this place leads, and the length of the first part there.
+    pub(crate) fn follow(self: &Arc<Self>, at: u64) -> Option<(Extent, usize)> {
+        let mut note = [0; 32];
+        self.file.read_exact_at(&mut note, at).ok()?;
+        let [mark, at, words, rows] = [0, 1, 2, 3].map(|k| u64::from_le_bytes(note[k * 8..][..8].try_into().unwrap()));
+        let (words, rows) = (usize::try_from(words).ok()?, usize::try_from(rows).ok()?);
+        let e = self.find(at, [words, rows]).filter(|_| mark == NOTE)?;
+        self.found.lock().unwrap().push((e.at, e.at + e.len));
+        Some((e, words))
+    }
+
+    /// Everything is read, and what came after the state and was not needed for it can go.
+    pub fn read_all(&self) {
+        let Some((mut from, to)) = self.after.lock().unwrap().take() else { return };
+        let mut found = std::mem::take(&mut *self.found.lock().unwrap());
+        found.sort();
+        for (a, b) in found {
+            if a >= from {
+                self.punch(from, a);
+                from = b;
+            }
+        }
+        self.punch(from, to);
+    }
+
     /// What `put` put there, if it still is.
     pub(crate) fn find(self: &Arc<Self>, at: u64, parts: [usize; 2]) -> Option<Extent> {
         let mut mark = [0; 8];
         self.file.read_exact_at(&mut mark, at).ok()?;
         let good = u64::from_le_bytes(mark) == MAGIC ^ (parts[0] as u64) << 32 ^ parts[1] as u64;
-        good.then(|| Extent { vault: Some(self.clone()), at, len: 8 + (parts[0] + parts[1]) as u64 })
+        good.then(|| Extent { vault: Some(self.clone()), at, len: 8 + (parts[0] + parts[1]) as u64, long: false })
+    }
+
+    /// What nobody needs once a state is saved that is made after this.
+    pub fn late(&self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut *self.late.lock().unwrap())
+    }
+
+    /// `save`, and then let go of these. Returns whether there are more by now.
+    pub fn save_without(self: &Arc<Self>, state: &[u8], late: Vec<(u64, u64)>) -> io::Result<bool> {
+        let saved = self.save(state);
+        match saved {
+            Ok(()) => late.into_iter().for_each(|(from, to)| self.free(from, to)),
+            Err(_) => self.late.lock().unwrap().extend(late),
+        }
+        saved.map(|()| !self.late.lock().unwrap().is_empty())
     }
 
     /// The last one stays until this one is complete, no matter when we are killed.

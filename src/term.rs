@@ -1,11 +1,13 @@
 //! The state of a terminal, and what each control sequence does to it.
-use crate::cell::{Cell, Color, LEADING, SPACER, Style, Tables, WIDE, WIDTH, attr};
+use crate::cell::{CLUSTER, Cell, Color, LEADING, SPACER, Style, Tables, WIDE, WIDTH, attr};
 use crate::grid::Grid;
 use crate::errors::Number;
-use crate::history::{History, Keep};
+use crate::history::{History, Keep, Unsaved};
+use crate::parser::{Utf8, decode, printable};
 use crate::save::{In, Out, Vault};
 use crate::select::Selection;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::ops::{BitOr, BitOrAssign, Range};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -347,9 +349,34 @@ impl<L: Listener> Term<L> {
     pub fn memory(&self) -> usize {
         self.scrolled().bytes()
     }
-    pub fn set_memory(&mut self, most: usize) {
+    /// The same without what will be much smaller soon.
+    pub fn firm_memory(&self) -> usize {
+        self.scrolled().firm()
+    }
+    /// `lax`: how much all terminals of this process may take before it is urgent to pack what waits.
+    pub fn set_memory(&mut self, most: usize, lax: usize) {
         let normal = if self.modes.contains(Modes::ALT_SCREEN) { &mut self.other } else { &mut self.side };
         normal.grid.keep.bytes = most;
+        normal.grid.history.set_most(most, lax);
+    }
+    /// Let go of the oldest lines until it takes no more than this. Returns whether any went.
+    pub fn shrink(&mut self, bytes: usize) -> bool {
+        let normal = if self.modes.contains(Modes::ALT_SCREEN) { &mut self.other } else { &mut self.side };
+        normal.grid.shrink(bytes)
+    }
+    /// About once a second while there is output, and for as long as it says so: see `History::tidy`.
+    pub fn tidy(&mut self) -> bool {
+        let normal = if self.modes.contains(Modes::ALT_SCREEN) { &mut self.other } else { &mut self.side };
+        normal.grid.history.tidy()
+    }
+    /// The part of it that has to do with the vault, which takes no time.
+    pub fn take_stored(&mut self) {
+        let normal = if self.modes.contains(Modes::ALT_SCREEN) { &mut self.other } else { &mut self.side };
+        normal.grid.history.take_stored();
+    }
+    /// What should be stored in the vault before that.
+    pub fn unsaved(&self) -> Vec<Unsaved> {
+        self.scrolled().unsaved()
     }
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
@@ -616,6 +643,80 @@ impl<L: Listener> Term<L> {
                 (c.col, c.wrap) = (cols - 1, true);
             }
         }
+    }
+
+    /// The characters at the start of `b`, ASCII or not, up to the first that needs care: one that is
+    /// no text, or that may join others or have others join it. Returns their bytes, and does what
+    /// `print` would do with one after the other.
+    pub(crate) fn simple(&mut self, b: &[u8]) -> usize {
+        let plain = self.modes.0 & (Modes::LINE_WRAP.0 | Modes::INSERT.0) == Modes::LINE_WRAP.0 && !self.drawing();
+        if !plain || self.modes.contains(Modes::GRAPHEMES) && !self.after_simple() {
+            return 0;
+        }
+        let (cols, pen) = (self.side.grid.cols, self.pen);
+        let mut new = [Cell(0); 256];
+        let mut done = 0;
+        loop {
+            let Cursor { col, wrap, .. } = self.side.cursor;
+            let room = new.len().min(if wrap { cols } else { cols - col });
+            let (mut i, mut n, mut wide) = (done, 0, false);
+            while n < room && i < b.len() {
+                if b[i] < 0x80 {
+                    let k = printable(&b[i..b.len().min(i + room - n)]);
+                    if k == 0 {
+                        break;
+                    }
+                    for (cell, b) in new[n..n + k].iter_mut().zip(&b[i..i + k]) {
+                        *cell = Cell(pen | (*b ^ 0x20) as u64);
+                    }
+                    (i, n) = (i + k, n + k);
+                    continue;
+                }
+                let Utf8::Char(c, k) = decode(&b[i..]) else { break };
+                match Kind::of(c) {
+                    Kind::Narrow => new[n] = Cell::new(c, pen),
+                    Kind::Wide if n + 2 <= room => {
+                        new[n] = Cell::new(c, pen | WIDE);
+                        new[n + 1] = Cell::new(' ', pen | SPACER);
+                        (n, wide) = (n + 1, true);
+                    }
+                    _ => break,
+                }
+                (i, n) = (i + k, n + 1);
+            }
+            if n == 0 {
+                return done;
+            }
+            let new = &new[..n];
+            self.last = new.iter().rfind(|c| !c.is_spacer()).map(|c| self.tables.char(*c));
+            done = i;
+            if wrap {
+                self.wrap();
+            }
+            let Cursor { line, col, .. } = self.side.cursor;
+            if self.side.grid.row(line).wide && self.crosses_wide(line, col..col + n) {
+                for c in new.iter().filter(|c| !c.is_spacer()) {
+                    self.put(self.tables.char(*c), 1 + c.is_wide() as usize);
+                }
+                continue;
+            }
+            let (row, cells) = self.side.grid.write(line, col, n);
+            cells.copy_from_slice(new);
+            row.wide |= wide;
+            let c = &mut self.side.cursor;
+            (c.col, c.wrap) = if col + n < cols { (col + n, false) } else { (cols - 1, true) };
+        }
+    }
+
+    /// Nothing that is simple itself joins what is before the cursor.
+    fn after_simple(&self) -> bool {
+        let Cursor { line, col, wrap, .. } = self.side.cursor;
+        let used = self.side.grid.used(line);
+        let Some(mut col) = (if wrap { Some(col) } else { col.checked_sub(1) }) else { return true };
+        if used.get(col).is_some_and(|c| c.is_spacer()) {
+            col = col.saturating_sub(1);
+        }
+        used.get(col).is_none_or(|c| c.0 & CLUSTER == 0 && Kind::of(self.tables.char(*c)) != Kind::Careful)
     }
 
     fn crosses_wide(&self, line: usize, cols: Range<usize>) -> bool {
@@ -1348,6 +1449,42 @@ fn first_modes(graphemes: bool) -> Modes {
     let mut m = Modes::default();
     m.set(Modes::GRAPHEMES, graphemes);
     m
+}
+
+/// How much care a character needs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Careful = 1,
+    /// Takes one cell, and neither joins nor is joined by others of its kind or the next.
+    Narrow,
+    /// The same with two cells.
+    Wide,
+}
+
+/// The `Kind` of every character that was asked for so far, or zero. Unused parts take no memory.
+static KINDS: [AtomicU8; 0x20000] = [const { AtomicU8::new(0) }; 0x20000];
+
+impl Kind {
+    #[inline]
+    fn of(c: char) -> Kind {
+        match KINDS.get(c as usize).map(|k| k.load(Relaxed)) {
+            Some(2) => Kind::Narrow,
+            Some(3) => Kind::Wide,
+            Some(0) => Kind::find(c),
+            _ => Kind::Careful,
+        }
+    }
+    #[cold]
+    fn find(c: char) -> Kind {
+        let alone = String::from_iter(['a', c, c, 'a']).graphemes(true).count() == 4;
+        let kind = match c.width() {
+            Some(1) if alone => Kind::Narrow,
+            Some(2) if alone => Kind::Wide,
+            _ => Kind::Careful,
+        };
+        KINDS[c as usize].store(kind as u8, Relaxed);
+        kind
+    }
 }
 
 /// Quickly says no for the letters of most languages; the Unicode rules decide about the rest.

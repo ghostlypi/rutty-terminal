@@ -336,3 +336,56 @@ fn joined_characters_stay_whole() {
         }
     }
 }
+
+/// Text that comes in one piece is written many characters at a time. Byte by byte it is not, and
+/// has to look the same.
+#[test]
+fn many_characters_at_once_look_the_same() {
+    fn same(graphemes: bool, size: Size, pieces: &[String], what: &str) {
+        let mut runs = [true, false].map(|whole| {
+            let mut r = Run::new(size.lines, size.cols, 50);
+            r.term = Term::new(Config { history: 50, commands: 0, graphemes, ..Config::default() }, size, r.replies.clone());
+            (r, whole)
+        });
+        for (i, piece) in pieces.iter().enumerate() {
+            let [a, b] = runs.each_mut().map(|(r, whole)| {
+                piece.as_bytes().chunks(if *whole { piece.len() } else { 1 }).for_each(|c| r.parser.advance(&mut r.term, c));
+                let c = r.term.cursor();
+                (dump(r, -(r.term.history() as i32)), c.line, c.col, c.wrap)
+            });
+            assert!(a == b, "{what}, piece {i}: {piece:?}\n{}", a.0.lines().zip(b.0.lines()).find(|(a, b)| a != b).map_or(format!("{:?} {:?}", (a.1, a.2, a.3), (b.1, b.2, b.3)), |(a, b)| format!("one piece {a}\nbytes     {b}")));
+        }
+    }
+    let mut n = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move |max: usize| {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        (n >> 20) as usize % max
+    };
+    // Every character there is, each next to some others.
+    let mut all: Vec<char> = (0xa0..0x110000).filter_map(char::from_u32).collect();
+    for i in 1..all.len() {
+        all.swap(i, next(i + 1));
+    }
+    let pieces: Vec<String> = all.chunks(900).map(|c| c.iter().collect()).collect();
+    std::thread::scope(|s| {
+        for (i, p) in pieces.chunks(pieces.len().div_ceil(8)).enumerate() {
+            s.spawn(move || same(i % 4 != 0, Size { cols: 40, lines: 30 }, p, "every character"));
+        }
+    });
+    let bits = ["é", "ß", "Привет", "漢字", "漢", "한국", "ᄒ", "ᅡ", "ᆫ", "🎉", "👨", "\u{200d}", "👩", "❤", "\u{fe0f}", "\u{fe0e}", "🏿", "🇮", "🇳", "\u{20e3}", "क", "\u{94d}", "ष", "\u{301}", "\u{600}", "─│┌",
+        "a", "1", "some words ", "a line that is longer than sixteen bytes", " ", "\r", "\n", "\r\n", "\x08", "\t", "\x7f", "\u{85}", "\x1b[2D", "\x1b[3C", "\x1b[A", "\x1b[H", "\x1b[2;5H", "\x1b[K", "\x1b[1K", "\x1b[3X", "\x1b[P",
+        "\x1b[4h", "\x1b[4l", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[?7h", "\x1b[3b", "\x1b[44m", "\x1b[38;2;1;2;3;48;5;9;4m", "\x1b[m", "\x1b(0", "\x1b(B", "\x1b(B", "\x1b[2;3r", "\x1b[r"];
+    for seed in 0..3000 {
+        let size = Size { cols: if seed % 50 == 0 { 300 + next(300) } else { 1 + next(14) }, lines: 1 + next(5) };
+        // Mostly text, now and then something else.
+        let pieces: Vec<String> = (0..12)
+            .map(|_| {
+                let many = 1 + next(25);
+                (0..many).map(|_| if next(3) == 0 { bits[next(bits.len())] } else { bits[next(30)] }).collect()
+            })
+            .collect();
+        same(seed % 3 != 0, size, &pieces, &format!("seed {seed}, {} columns", size.cols));
+    }
+}

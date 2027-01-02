@@ -229,6 +229,11 @@ impl Grid {
         }
     }
 
+    /// Take no more than this, except for what somebody has scrolled to. Returns whether lines went.
+    pub fn shrink(&mut self, bytes: usize) -> bool {
+        self.history.shrink(Keep { lines: self.keep.lines.max(self.offset), bytes, ..self.keep })
+    }
+
     /// The last command failed.
     pub fn failed(&mut self) {
         match (0..self.lines).rev().find(|l| self.row(*l).start.is_some()) {
